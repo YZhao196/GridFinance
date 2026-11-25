@@ -60,6 +60,9 @@ ID_PREFIX = {
     "reviews": "rv",
     "imports": "im",
     "messages": "cm",
+    "notes": "n",
+    "audit": "au",
+    "custom_tiles": "ct",
 }
 
 
@@ -241,13 +244,6 @@ class StoreView:
             for account in candidates:
                 if account.provider == provider:
                     return account
-            # Accounts created before providers were recorded came from SimpleFIN, the
-            # only feed the app had. Let that provider claim them; letting every provider
-            # match an empty one is how a colliding id hijacks another bank's account.
-            if provider == "simplefin":
-                for account in candidates:
-                    if not account.provider:
-                        return account
             return None
         return candidates[0] if candidates else None
 

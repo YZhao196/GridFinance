@@ -1,5 +1,6 @@
 """The assistant loop, tools and write gate (§24)."""
 
+import json
 from datetime import date, datetime
 
 import pytest
@@ -266,8 +267,195 @@ def test_clear_removes_the_transcript(tmp_path):
     store.close()
 
 
-def test_the_tool_catalogue_has_fifteen_tools():
-    assert len(TOOL_SPECS) == 15
-    assert {spec.name for spec in TOOL_SPECS} >= {
+def test_the_tool_catalogue_has_twenty_five_tools():
+    names = {spec.name for spec in TOOL_SPECS}
+    assert len(TOOL_SPECS) == 25
+    assert names >= {
         "get_finance_context", "search_transactions", "set_category",
-        "create_rule", "query_sql", "write_summaries"}
+        "create_rule", "query_sql", "write_summaries", "list_notes", "read_note",
+        "create_note", "append_to_note", "add_expense", "create_custom_tile",
+        "list_custom_tiles", "run_custom_tile", "list_audit", "read_tile"}
+    # Delegation is an MCP/API entry point, never a tool the finance model can call.
+    assert "ask_finance_assistant" not in names
+
+
+def test_a_custom_tile_is_validated_saved_and_audited(tmp_path):
+    store = _store(tmp_path)
+    store.save()
+
+    payload = json.loads(execute_tool(store, "create_custom_tile", {
+        "title": "Transaction count",
+        "sql": "SELECT COUNT(*) AS n FROM transactions",
+        "kind": "metric", "value_column": "n",
+    }, today=TODAY, now=NOW))
+
+    assert payload["ok"] is True
+    assert payload["preview"] == 1
+    tile = store.doc.custom_tiles[0]
+    assert tile.title == "Transaction count" and tile.kind == "metric"
+    assert store.doc.audit[-1].action == "create_custom_tile"
+
+    listed = json.loads(execute_tool(store, "list_custom_tiles", {}, today=TODAY))
+    run = json.loads(execute_tool(store, "run_custom_tile",
+                                  {"tile_id": tile.id}, today=TODAY))
+    assert listed[0]["id"] == tile.id
+    assert run["data"]["value"] == 1.0
+    store.close()
+
+
+def test_a_bad_custom_tile_is_refused_before_it_is_saved(tmp_path):
+    store = _store(tmp_path)
+    store.save()
+
+    payload = json.loads(execute_tool(store, "create_custom_tile", {
+        "title": "Bad", "sql": "SELECT nope FROM nowhere",
+    }, today=TODAY))
+
+    assert "error" in payload
+    assert store.doc.custom_tiles == []
+    store.close()
+
+
+def test_custom_tiles_respect_the_write_switch(tmp_path):
+    store = _store(tmp_path, ai_writes=False)
+
+    payload = json.loads(execute_tool(store, "create_custom_tile", {
+        "title": "X", "sql": "SELECT 1 AS n",
+    }, today=TODAY))
+
+    assert "error" in payload
+    assert store.doc.custom_tiles == []
+    store.close()
+
+
+def test_add_expense_creates_a_plan_item_and_audits_it(tmp_path):
+    store = _store(tmp_path)
+
+    payload = json.loads(execute_tool(store, "add_expense", {
+        "name": "Rent", "amount": 520.0, "start": "2026-11-01",
+        "recurrence": "FREQ=MONTHLY;BYMONTHDAY=1", "category": "Housing",
+        "subscription": True,
+    }, today=TODAY, now=NOW))
+
+    item = store.doc.items[0]
+    assert payload["ok"] is True
+    assert item.name == "Rent" and item.amount == 520.0
+    assert item.recurrence == {"rrule": "FREQ=MONTHLY;BYMONTHDAY=1"}
+    assert item.category == "Housing" and item.subscription is True
+    assert store.doc.audit[-1].action == "add_expense"
+    store.close()
+
+
+def test_add_expense_respects_the_write_switch(tmp_path):
+    store = _store(tmp_path, ai_writes=False)
+
+    result = json.loads(execute_tool(store, "add_expense",
+                                     {"name": "Rent", "amount": 520.0},
+                                     today=TODAY))
+
+    assert "error" in result
+    assert store.doc.items == []
+    store.close()
+
+
+def test_add_expense_refuses_a_recurrence_without_freq(tmp_path):
+    store = _store(tmp_path)
+
+    result = json.loads(execute_tool(store, "add_expense", {
+        "name": "Rent", "amount": 520.0, "recurrence": "monthly",
+    }, today=TODAY))
+
+    assert "error" in result
+    assert store.doc.items == []
+    store.close()
+
+
+def test_notes_can_be_created_appended_and_read(tmp_path):
+    store = _store(tmp_path)
+    created = json.loads(execute_tool(store, "create_note",
+                                      {"title": "Trip", "body": "Day 1"},
+                                      today=TODAY, now=NOW))
+    note_id = created["note_id"]
+
+    appended = json.loads(execute_tool(store, "append_to_note",
+                                       {"note_id": note_id, "text": "**Day 2**"},
+                                       today=TODAY, now=NOW))
+    read = json.loads(execute_tool(store, "read_note", {"note_id": note_id},
+                                   today=TODAY))
+    listed = json.loads(execute_tool(store, "list_notes", {}, today=TODAY))
+
+    assert appended["ok"] is True
+    assert read["title"] == "Trip"
+    assert "Day 1" in read["body"] and "**Day 2**" in read["body"]
+    assert listed[0]["id"] == note_id
+    store.close()
+
+
+def test_notes_respect_the_write_switch(tmp_path):
+    store = _store(tmp_path, ai_writes=False)
+
+    result = json.loads(execute_tool(store, "create_note", {"title": "x"},
+                                     today=TODAY))
+
+    assert "error" in result
+    assert store.doc.notes == []
+    store.close()
+
+
+def test_every_write_is_audited(tmp_path):
+    store = _store(tmp_path)
+    execute_tool(store, "set_category",
+                 {"transaction_id": "t1", "category": "Housing"},
+                 today=TODAY, now=NOW, actor="ai")
+    execute_tool(store, "create_note", {"title": "Note"}, today=TODAY, now=NOW,
+                 actor="mcp")
+
+    entries = json.loads(execute_tool(store, "list_audit", {}, today=TODAY))
+
+    assert [(entry["actor"], entry["action"]) for entry in entries] == [
+        ("mcp", "create_note"), ("ai", "set_category")]
+    store.close()
+
+
+def test_read_tile_exposes_the_hook_registry_and_data(tmp_path):
+    store = _store(tmp_path)
+
+    catalogue = json.loads(execute_tool(store, "read_tile", {}, today=TODAY))
+    data = json.loads(execute_tool(store, "read_tile", {"hook_id": "notepad"},
+                                   today=TODAY))
+
+    assert "notepad" in catalogue["hooks"] and "audit_log" in catalogue["hooks"]
+    assert data["hook"] == "notepad"
+    assert data["period"] == ["2026-11-01", "2026-11-30"]
+    assert data["data"]["note"] == "0 tabs"
+    store.close()
+
+
+def test_read_tile_applies_account_scope(tmp_path):
+    store = Store(data_dir=tmp_path, doc=StoreDocument(accounts=[
+        Account(id="a_1", name="Everyday", kind="transaction", balance=100.0,
+                currency="AUD"),
+        Account(id="a_2", name="Savings", kind="savings", balance=50.0,
+                currency="AUD"),
+    ]), settings=Settings())
+
+    data = json.loads(execute_tool(store, "read_tile", {
+        "hook_id": "net_worth", "config": {"account": "a_2"}}, today=TODAY))
+
+    assert data["data"]["value"] == 50.0
+    store.close()
+
+
+def test_every_table_is_readable_through_query_sql(tmp_path):
+    from finance_tool.store import db as dbm
+
+    store = _store(tmp_path)
+    store.save()
+
+    every_table = list(dbm.TABLES) + [dbm.SETTINGS_TABLE, dbm.CANVAS_TABLE]
+    for table in every_table:
+        result = json.loads(execute_tool(store, "query_sql",
+                                         {"sql": f'SELECT * FROM "{table}" LIMIT 1'},
+                                         today=TODAY))
+        assert "error" not in result, (table, result)
+    store.close()

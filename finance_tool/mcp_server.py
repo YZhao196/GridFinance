@@ -12,9 +12,13 @@ from __future__ import annotations
 
 import json
 from datetime import date
+from pathlib import Path
 
 from finance_tool import query as sqlquery
+from finance_tool.assistant import chat
 from finance_tool.assistant.tools import WRITE_TOOLS, execute_tool
+from finance_tool.llm.factory import get_provider, provider_status
+from finance_tool.store.secrets import load_secrets
 from finance_tool.store.store import Store
 
 
@@ -48,7 +52,7 @@ def create_server(store: Store | None = None, *, today: date | None = None,
                     target.revision("before-ai")
                 except Exception:
                     pass             # a scratch or read-only store has no history
-            result = execute_tool(target, tool, arguments, today=day)
+            result = execute_tool(target, tool, arguments, today=day, actor="mcp")
             if write:
                 try:
                     payload = json.loads(result)
@@ -144,6 +148,102 @@ def create_server(store: Store | None = None, *, today: date | None = None,
     def append_to_profile(text: str) -> str:
         """Add a durable fact about the user's finances to their profile."""
         return run("append_to_profile", text=text)
+
+    @server.tool()
+    def list_notes() -> str:
+        """The notepad tabs, with ids and previews."""
+        return run("list_notes")
+
+    @server.tool()
+    def read_note(note_id: str) -> str:
+        """One notepad tab in full, as markdown."""
+        return run("read_note", note_id=note_id)
+
+    @server.tool()
+    def create_note(title: str | None = None, body: str | None = None) -> str:
+        """Create a notepad tab; the body is markdown."""
+        return run("create_note", title=title, body=body)
+
+    @server.tool()
+    def append_to_note(note_id: str, text: str) -> str:
+        """Append markdown to a notepad tab, keeping what is there."""
+        return run("append_to_note", note_id=note_id, text=text)
+
+    @server.tool()
+    def add_expense(name: str, amount: float, start: str | None = None,
+                    recurrence: str | None = None, category: str = "",
+                    due: str | None = None, subscription: bool = False) -> str:
+        """Add an upcoming expense to the plan; amount is a positive magnitude."""
+        return run("add_expense", name=name, amount=amount, start=start,
+                   recurrence=recurrence, category=category, due=due,
+                   subscription=subscription)
+
+    @server.tool()
+    def create_custom_tile(title: str, sql: str, kind: str = "metric",
+                           value_column: str = "", label_column: str = "",
+                           x_column: str = "", y_column: str = "",
+                           unit: str = "") -> str:
+        """Define a tile from one read-only SELECT; the definition is validated."""
+        return run("create_custom_tile", title=title, sql=sql, kind=kind,
+                   value_column=value_column, label_column=label_column,
+                   x_column=x_column, y_column=y_column, unit=unit)
+
+    @server.tool()
+    def list_custom_tiles() -> str:
+        """The custom tiles and the query each one runs."""
+        return run("list_custom_tiles")
+
+    @server.tool()
+    def run_custom_tile(tile_id: str) -> str:
+        """Run one custom tile's query and return its tile data."""
+        return run("run_custom_tile", tile_id=tile_id)
+
+    @server.tool()
+    def list_audit(limit: int = 50) -> str:
+        """Recent changes by the user, the assistant or MCP, newest first."""
+        return run("list_audit", limit=limit)
+
+    @server.tool()
+    def ask_finance_assistant(message: str, context: str = "") -> str:
+        """Ask the in-app finance assistant a question and return its reply.
+
+        This is the delegation path: use the read tools for data, and this when the
+        question benefits from the finance assistant's own context and reasoning. Its
+        writes remain gated by Settings.ai_writes and are audited; this tool cannot
+        elevate them.
+        """
+        target = active if active is not None else Store.load(data_dir, create=True)
+        try:
+            secret_path = (Path(data_dir) / "secrets.json"
+                           if data_dir is not None else None)
+            loaded = load_secrets(secret_path)
+            provider = get_provider(target, loaded)
+            if provider is None:
+                return json.dumps({
+                    "error": "no AI provider is configured",
+                    "status": provider_status(target, loaded),
+                })
+            result = chat.send(target, message, provider=provider, today=day,
+                               save=True, context=context)
+            return json.dumps({"ok": True, **result}, default=str)
+        except Exception as exc:  # a failed delegation is a message, not a dropped call
+            return json.dumps({"error": str(exc)})
+        finally:
+            if active is None:
+                target.close()
+
+    @server.tool()
+    def read_tile(hook_id: str | None = None, lens: str = "month",
+                  anchor: str | None = None, config: dict | None = None) -> str:
+        """Any tile's computed data by hook id; omit hook_id to list the tile ids."""
+        arguments = {"lens": lens}
+        if hook_id:
+            arguments["hook_id"] = hook_id
+        if anchor:
+            arguments["anchor"] = anchor
+        if config:
+            arguments["config"] = config
+        return run("read_tile", **arguments)
 
     @server.resource("finance://context")
     def context_resource() -> str:

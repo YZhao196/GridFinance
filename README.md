@@ -44,7 +44,7 @@ python -m pip install -e ".[all]"
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,146 tests in a few seconds.
+The suite is Qt-free and needs no display. It currently runs 1,141 tests in a few seconds.
 
 ## Where data lives
 
@@ -81,20 +81,56 @@ name, and refused if the answer is ambiguous.
 
 ## Running the integration surfaces
 
-Both are optional and read the same `data/` directory.
+Three optional surfaces, all reading the same `data/` directory. The full integration guide
+— MCP configuration, every endpoint, auth, limits and troubleshooting — is in
+[ASSISTANT_API.md](ASSISTANT_API.md).
 
 ```powershell
 python -m finance_tool.mcp_server
 ```
 
+MCP over stdio. It exposes the read tools, the allowed writes, `read_tile`, `query_sql`,
+custom-tile tools, and **`ask_finance_assistant`** — a call that delegates a question to the
+in-app assistant and returns its reply.
+
 ```powershell
 python -m finance_tool.httpapi
 ```
 
-The HTTP API binds to `127.0.0.1:8000` and exposes read-only, CDR-shaped endpoints. It
-compares a PIN held as a SHA-256 hash in `secrets.json`. **Without a PIN it serves
-unauthenticated on the loopback interface** — fine for a quick local read, not for a shared
-machine. Set one before starting it (avoid leaving the PIN in shell history):
+The CDR-shaped API on `127.0.0.1:8000`: read-only accounts, balances and transactions for a
+local tool. **Without a PIN it serves unauthenticated on loopback** — fine for a quick local
+read, not for a shared machine.
+
+```powershell
+python -m finance_tool.assistant_api
+```
+
+The assistant bridge on `127.0.0.1:8765`, for a personal assistant that speaks HTTP rather
+than MCP. **A PIN is required** — it refuses to start without one.
+
+| Method and path | Returns |
+|---|---|
+| `GET /health` | `{"status":"ok"}` |
+| `GET /context` | The finance context text the in-app assistant reads |
+| `GET /hooks` | Every tile hook id, and which are account-scoped |
+| `GET /tiles/{hook}?lens=month&anchor=2026-11-01&account=a_1` | That tile's `WidgetData` |
+| `POST /query` `{"sql":"SELECT …","limit":200}` | Columns and rows, read-only |
+| `POST /ask` `{"message":"…","context":"…"}` | The finance assistant's reply and tools used |
+
+Authenticate with `Authorization: Bearer <PIN>` or `X-PIN: <PIN>`.
+
+```powershell
+curl.exe -s -H "X-PIN: 1234" http://127.0.0.1:8765/context
+```
+
+```powershell
+curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: 1234" -d '{"message":"How much did I spend on groceries last month?"}' http://127.0.0.1:8765/ask
+```
+
+`/ask` uses the assistant's configured provider and its own tools; anything it writes is
+still gated by **Allow ledger edits** and recorded in the audit log. The API cannot elevate
+that. Questions and replies are saved in the assistant transcript, so an external assistant
+can hold a follow-up conversation and the user can see what was asked. Set a PIN before starting either PIN-gated surface (avoid leaving it in shell history):
 
 ```powershell
 python -c "from finance_tool.httpapi import hash_pin; from finance_tool.store.secrets import load_secrets, save_secrets; s = load_secrets(); s.app_pin_hash = hash_pin(input('PIN: ')); save_secrets(s)"

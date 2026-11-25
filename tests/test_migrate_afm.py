@@ -387,14 +387,14 @@ def test_force_replaces_old_secrets_and_profile(tmp_path):
     existing.close()
     from finance_tool.store.secrets import Secrets, save_secrets
 
-    save_secrets(Secrets(simplefin_access_url="old"),
+    save_secrets(Secrets(feed_redbark="old"),
                  destination / "secrets.json")
     (destination / "profile.md").write_text("old profile\n", encoding="utf-8")
 
     report = migrate(source, destination, force=True)
 
     secrets = load_secrets(destination / "secrets.json")
-    assert secrets.simplefin_access_url is None
+    assert secrets.feed_redbark == "key-r"
     assert secrets.llm_anthropic == "key-a"
     assert (destination / "profile.md").read_text(encoding="utf-8") == "# My profile\n"
     backup = Path(report.backup)
@@ -463,14 +463,14 @@ def test_force_replaces_secrets_and_profile_even_without_a_database(tmp_path):
     destination.mkdir()
     from finance_tool.store.secrets import Secrets, save_secrets
 
-    save_secrets(Secrets(simplefin_access_url="old"),
+    save_secrets(Secrets(feed_redbark="old"),
                  destination / "secrets.json")
     (destination / "profile.md").write_text("old\n", encoding="utf-8")
 
     report = migrate(source, destination, force=True)
 
     assert report.imports == 1
-    assert load_secrets(destination / "secrets.json").simplefin_access_url is None
+    assert load_secrets(destination / "secrets.json").feed_redbark == "key-r"
     assert (destination / "profile.md").read_text(encoding="utf-8") == "# My profile\n"
     assert any((destination / "backups").glob("afm-pre-migration-*-secrets.json"))
 

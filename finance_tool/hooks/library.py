@@ -11,10 +11,12 @@ someone adds to this file, not a script loaded against a live ledger.
 
 from __future__ import annotations
 
-from datetime import date
+import statistics
+from datetime import date, datetime, timedelta
 from typing import Any, TypeVar
 
 from finance_tool.engine import analytics as an
+from finance_tool.engine import audit as auditlog
 from finance_tool.engine import categorise as cat
 from finance_tool.engine import detect as det
 from finance_tool.engine import goals as gl
@@ -24,6 +26,7 @@ from finance_tool.engine.recurrence import monthly_equiv
 from finance_tool.engine import review as rev
 from finance_tool.engine import shared as shr
 from finance_tool.engine import tracker as trk
+from finance_tool.hooks import scope as tile_scope
 from finance_tool.hooks.types import Hook, HookContext, Row, WidgetData, widget_data
 
 HOOKS: dict[str, Hook] = {}
@@ -307,6 +310,51 @@ def uncategorised_review(ctx: HookContext, config: dict) -> WidgetData | None:
         coverage=coverage.by_count,
         coverage_by_value=coverage.by_value,
         queued=queued,
+    )
+
+
+_REVIEW_REASONS = {
+    "low_confidence": "AI is unsure",
+    "no_ai": "no AI key",
+    "ai_error": "AI error",
+    "unknown": "no suggestion",
+}
+
+
+@hook("pending_categorisation")
+def pending_categorisation(ctx: HookContext, config: dict) -> WidgetData | None:
+    """Rows the classifier could not settle — the queue, not the uncategorised total."""
+    items = rev.open_items(ctx.store)
+    if not items:
+        return None
+    by_id = {txn.id: txn for txn in ctx.store.transactions}
+    rows = []
+    for item in items[:6]:
+        txn = by_id.get(item.transaction_id)
+        if txn is None:
+            continue
+        if item.suggested_category:
+            detail = f"AI suggests {item.suggested_category}"
+            if item.suggested_confidence is not None:
+                detail += f" · {item.suggested_confidence:.0%}"
+        else:
+            detail = _REVIEW_REASONS.get(item.reason, item.reason)
+        rows.append(Row(
+            label=txn.merchant or txn.description,
+            value=txn.amount,
+            detail=detail,
+            reference={"kind": "review", "id": item.id,
+                       "transaction_id": txn.id, "reason": item.reason},
+        ))
+    reasons: dict[str, int] = {}
+    for item in items:
+        reasons[item.reason] = reasons.get(item.reason, 0) + 1
+    return widget_data(
+        len(items),
+        rows=rows,
+        note=f"{len(items)} waiting for a category",
+        reasons=reasons,
+        suggested=sum(1 for item in items if item.suggested_category),
     )
 
 
@@ -811,5 +859,457 @@ def budget_report(ctx: HookContext, config: dict) -> WidgetData | None:
         coverage=coverage.by_count,
         coverage_value=coverage.by_value,
         note=f"{coverage.by_count:.0%} categorised",
+    )
+
+
+def _preview(text: str, limit: int = 120) -> str:
+    flat = " ".join((text or "").split())
+    return flat if len(flat) <= limit else flat[: limit - 1].rstrip() + "…"
+
+
+@hook("ai_chat")
+def ai_chat(ctx: HookContext, config: dict) -> WidgetData:
+    """The chat tile's rest state: the last exchange, or an invitation to start one."""
+    messages = [message for message in ctx.store.doc.messages
+                if message.role in {"user", "assistant"} and message.content.strip()]
+    if not messages:
+        return widget_data(rows=[], note="ask about your money", messages=0)
+    return widget_data(
+        rows=[
+            Row(label="You" if message.role == "user" else "Assistant",
+                value=None,
+                detail=_preview(message.content),
+                reference={"kind": "chat", "id": message.id})
+            for message in messages[-4:]
+        ],
+        note="ask about your money",
+        messages=len(messages),
+    )
+
+
+@hook("notepad")
+def notepad(ctx: HookContext, config: dict) -> WidgetData:
+    """The notepad's tabs. The tile edits them; the hook only lists them."""
+    notes = sorted(ctx.store.doc.notes,
+                   key=lambda note: (note.order, note.title.casefold(), note.id))
+    return widget_data(
+        rows=[
+            Row(label=note.title or "Untitled", value=None,
+                detail=_preview(note.body) or "(empty)",
+                reference={"kind": "note", "id": note.id})
+            for note in notes
+        ],
+        note=f"{len(notes)} tab" if len(notes) == 1 else f"{len(notes)} tabs",
+        tabs=len(notes),
+    )
+
+
+@hook("audit_log")
+def audit_log(ctx: HookContext, config: dict) -> WidgetData:
+    """The most recent changes, newest first — a read of the append-only record."""
+    entries = auditlog.recent(ctx.store, limit=20)
+    if not entries:
+        return widget_data(rows=[], note="no changes logged", entries=0)
+    return widget_data(
+        rows=[
+            Row(label=entry.action or "change", value=None,
+                detail=" · ".join(part for part in (entry.actor, entry.target) if part),
+                reference={"kind": "audit", "id": entry.id, "actor": entry.actor,
+                           "action": entry.action, "target": entry.target})
+            for entry in entries
+        ],
+        note=f"{len(entries)} recent changes",
+        entries=len(entries),
+    )
+
+
+@hook("accounts_overview")
+def accounts_overview(ctx: HookContext, config: dict) -> WidgetData:
+    """Each account's balance and how much is in it, with the total as the figure."""
+    accounts = ctx.store.accounts
+    counts: dict[str, int] = {}
+    for txn in ctx.store.transactions:
+        counts[txn.account] = counts.get(txn.account, 0) + 1
+    rows = []
+    for account in accounts:
+        parts = [part for part in (
+            account.masked,
+            account.currency,
+            f"as of {account.balance_as_of.isoformat()}" if account.balance_as_of else "",
+            f"{counts.get(account.id, 0)} transactions",
+        ) if part]
+        rows.append(Row(label=account.name or account.id, value=account.balance,
+                        detail=" · ".join(parts),
+                        reference={"kind": "account", "id": account.id}))
+    return widget_data(an.net_worth(ctx.store), rows=rows,
+                       note=f"{len(accounts)} account" if len(accounts) == 1
+                       else f"{len(accounts)} accounts",
+                       accounts=len(accounts))
+
+
+@hook("top_merchants")
+def top_merchants(ctx: HookContext, config: dict) -> WidgetData:
+    limit = max(1, min(int(config.get("limit", 8)), 20))
+    merchants = an.top_merchants(ctx.store, ctx.span, limit=limit)
+    rows = [
+        Row(label=merchant.title(), value=spend, detail=f"{count}×",
+            reference={"kind": "merchant", "merchant": merchant})
+        for merchant, spend, count in merchants
+    ]
+    return widget_data(sum(spend for _merchant, spend, _count in merchants),
+                       rows=rows,
+                       note=f"top {len(rows)} merchant" if len(rows) == 1
+                       else f"top {len(rows)} merchants",
+                       merchants=len(rows))
+
+
+@hook("transactions_recent")
+def transactions_recent(ctx: HookContext, config: dict) -> WidgetData:
+    limit = max(1, min(int(config.get("limit", 12)), 100))
+    inside = [txn for txn in ctx.store.transactions
+              if txn.date is not None and ctx.start <= txn.date <= ctx.end]
+    inside.sort(key=lambda txn: (txn.date, txn.id), reverse=True)
+    selected = inside[:limit]
+    names = {account.id: account.name for account in ctx.store.accounts}
+    rows = [
+        Row(label=txn.merchant or txn.description, value=txn.amount,
+            detail=" · ".join(part for part in (
+                txn.date.isoformat() if txn.date else "",
+                names.get(txn.account, txn.account),
+                txn.category or "Uncategorised",
+            ) if part),
+            reference={"kind": "transaction", "id": txn.id})
+        for txn in selected
+    ]
+    return widget_data(len(inside), rows=rows,
+                       note=f"{len(inside)} transaction" if len(inside) == 1
+                       else f"{len(inside)} transactions",
+                       shown=len(rows))
+
+
+@hook("import_history")
+def import_history(ctx: HookContext, config: dict) -> WidgetData:
+    limit = max(1, min(int(config.get("limit", 10)), 50))
+    records = sorted(ctx.store.doc.imports,
+                     key=lambda record: (record.imported_at or datetime.min, record.id),
+                     reverse=True)
+    names = {account.id: account.name for account in ctx.store.accounts}
+    rows = []
+    for record in records[:limit]:
+        parts = [record.source_type, names.get(record.account, record.account),
+                 f"{record.rows_new} new", f"{record.rows_duplicate} duplicate"]
+        if record.status != "ok":
+            parts.append(record.status)
+        rows.append(Row(label=record.filename or record.id, value=None,
+                        detail=" · ".join(part for part in parts if part),
+                        reference={"kind": "import", "id": record.id}))
+    failures = sum(1 for record in records if record.status == "error")
+    note = f"{len(records)} import" if len(records) == 1 else f"{len(records)} imports"
+    if failures:
+        note += f" · {failures} failed"
+    return widget_data(len(records), rows=rows, note=note, failures=failures)
+
+
+@hook("rules_overview")
+def rules_overview(ctx: HookContext, config: dict) -> WidgetData:
+    limit = max(1, min(int(config.get("limit", 12)), 50))
+    rules = cat.order_rules(ctx.store.rules)
+    rows = []
+    for rule in rules[:limit]:
+        detail = " · ".join(part for part in (
+            rule.category,
+            rule.match_type,
+            f"{rule.hit_count} hits",
+            "" if rule.active else "off",
+        ) if part)
+        rows.append(Row(label=rule.name or rule.match, value=None, detail=detail,
+                        reference={"kind": "rule", "id": rule.id}))
+    active = sum(1 for rule in rules if rule.active)
+    return widget_data(active, rows=rows,
+                       note=f"{len(rules)} rule" if len(rules) == 1
+                       else f"{len(rules)} rules",
+                       active=active)
+
+
+@hook("spent")
+def spent(ctx: HookContext, config: dict) -> WidgetData:
+    start, end, label = tile_scope.config_span(ctx, config)
+    span = (start, end)
+    totals = led.actual_totals(ctx.store, span)
+    rows = [
+        Row(label=category, value=value,
+            detail=f"{value / totals.expenses:.0%}" if totals.expenses else "",
+            reference={"kind": "category", "category": category})
+        for category, value in an.spend_by_category(ctx.store, span, limit=6)
+    ]
+    return widget_data(totals.expenses, rows=rows, sign=-1, note=label,
+                       period=[start.isoformat(), end.isoformat()])
+
+
+@hook("gained")
+def gained(ctx: HookContext, config: dict) -> WidgetData:
+    start, end, label = tile_scope.config_span(ctx, config)
+    span = (start, end)
+    totals = led.actual_totals(ctx.store, span)
+    groups: dict[str, float] = {}
+    for txn in ctx.store.transactions:
+        if txn.date is None or not (start <= txn.date <= end) or txn.amount <= 0:
+            continue
+        key = txn.category or "Uncategorised"
+        groups[key] = groups.get(key, 0.0) + txn.amount
+    rows = [
+        Row(label=category, value=value,
+            detail=f"{value / totals.income:.0%}" if totals.income else "",
+            reference={"kind": "category", "category": category})
+        for category, value in sorted(groups.items(), key=lambda item: -item[1])[:6]
+    ]
+    return widget_data(totals.income, rows=rows, sign=1, note=label,
+                       period=[start.isoformat(), end.isoformat()])
+
+
+@hook("upcoming_expenses")
+def upcoming_expenses(ctx: HookContext, config: dict) -> WidgetData:
+    days = max(1, min(int(config.get("days", 30)), 365))
+    occurrences = det.upcoming_renewals(ctx.store, ctx.today, days=days)
+    rows = [
+        Row(label=occurrence.name, value=occurrence.amount, sign=-1,
+            detail=f"due {occurrence.due.isoformat()}",
+            reference={"kind": "item", "id": occurrence.item_id,
+                       "date": occurrence.date.isoformat()})
+        for occurrence in occurrences
+    ]
+    total = sum(occurrence.amount for occurrence in occurrences)
+    return widget_data(total, rows=rows, sign=-1,
+                       note=f"{len(rows)} in the next {days} days", days=days)
+
+
+@hook("ai_insight")
+def ai_insight(ctx: HookContext, config: dict) -> WidgetData:
+    """Three facts worth a look: a mover, a new merchant, a budget that slipped."""
+    previous = per.previous_range(ctx.lens, ctx.span)
+    now = dict(an.spend_by_category(ctx.store, ctx.span, limit=0))
+    before = dict(an.spend_by_category(ctx.store, previous, limit=0))
+    rows: list[Row] = []
+    seen: set[tuple[str, str]] = set()
+
+    movers = sorted(((category, now.get(category, 0.0) - before.get(category, 0.0))
+                     for category in set(now) | set(before)),
+                    key=lambda item: -abs(item[1]))
+    for category, delta in movers:
+        if abs(delta) < 1.0:
+            break
+        if ("category", category) in seen:
+            continue
+        seen.add(("category", category))
+        rows.append(Row(
+            label=category, value=delta,
+            sign=-1 if delta > 0 else 1,
+            detail=f"{delta:+,.2f} against the previous period",
+            reference={"kind": "category", "category": category}))
+        break
+
+    current_merchants = {merchant for merchant, _spend, _count
+                         in an.top_merchants(ctx.store, ctx.span, limit=0)}
+    previous_merchants = {merchant for merchant, _spend, _count
+                          in an.top_merchants(ctx.store, previous, limit=0)}
+    new_merchants = sorted(current_merchants - previous_merchants)
+    if new_merchants:
+        merchant = new_merchants[0]
+        rows.append(Row(label=merchant.title(), value=None,
+                        detail="new this period",
+                        reference={"kind": "merchant", "merchant": merchant}))
+
+    slipped = [row for row in led.budget_vs_actual(ctx.store, ctx.span, today=ctx.today)
+               if not row.on_track]
+    if slipped:
+        worst = max(slipped, key=lambda row: row.progress)
+        rows.append(Row(
+            label=worst.category, value=worst.variance,
+            detail=f"{worst.progress:.0%} of the planned amount",
+            reference={"kind": "category", "category": worst.category}))
+
+    return widget_data(float(len(rows)), rows=rows,
+                       note=f"{len(rows)} thing{'s' if len(rows) != 1 else ''} "
+                            "worth a look",
+                       facts=len(rows))
+
+
+@hook("ai_anomalies")
+def ai_anomalies(ctx: HookContext, config: dict) -> WidgetData:
+    """Duplicate charges, a subscription price jump, and an unusually large payment."""
+    inside = [txn for txn in ctx.store.transactions
+              if txn.date is not None and ctx.start <= txn.date <= ctx.end
+              and txn.amount < 0]
+    rows: list[Row] = []
+    seen: set[str] = set()
+
+    def add(txn, reason: str) -> None:
+        if txn.id in seen:
+            return
+        seen.add(txn.id)
+        rows.append(Row(label=txn.merchant or txn.description, value=txn.amount,
+                        detail=reason,
+                        reference={"kind": "transaction", "id": txn.id}))
+
+    grouped: dict[tuple[str, float], list] = {}
+    for txn in inside:
+        key = (det.merchant_key(txn.merchant or txn.description), round(txn.amount, 2))
+        grouped.setdefault(key, []).append(txn)
+    for (merchant, _amount), matches in grouped.items():
+        if merchant and len(matches) > 1:
+            dates = sorted(txn.date for txn in matches)
+            if (dates[-1] - dates[0]).days <= 3:
+                add(matches[-1], f"appears {len(matches)} times in a few days")
+
+    for group in det.recurring_payments(ctx.store):
+        paid = sorted(group.transactions, key=lambda txn: (txn.date or date.min, txn.id))
+        if len(paid) < 3:
+            continue
+        previous = [abs(txn.amount) for txn in paid[:-1]]
+        typical = sum(previous) / len(previous)
+        latest = abs(paid[-1].amount)
+        if typical > 0 and latest >= typical * 1.2:
+            add(paid[-1], f"{latest / typical - 1:.0%} above the usual "
+                          f"{typical:,.2f}")
+
+    if len(inside) >= 5:
+        amounts = [abs(txn.amount) for txn in inside]
+        threshold = statistics.mean(amounts) + 2 * statistics.pstdev(amounts)
+        for txn in sorted(inside, key=lambda txn: abs(txn.amount), reverse=True)[:3]:
+            if abs(txn.amount) >= threshold and abs(txn.amount) >= 100:
+                add(txn, "unusually large for this account")
+
+    return widget_data(float(len(rows)), rows=rows[:8],
+                       note=f"{len(rows)} worth checking" if rows
+                       else "nothing unusual this period",
+                       anomalies=len(rows))
+
+
+@hook("ai_goal_coach")
+def ai_goal_coach(ctx: HookContext, config: dict) -> WidgetData:
+    projections = gl.goal_projections(ctx.store, ctx.today)
+    rows = []
+    for projection in projections[:8]:
+        if projection.complete:
+            detail = "complete"
+        elif projection.eta is not None:
+            detail = (f"{projection.saved:,.0f} of {projection.target:,.0f} · "
+                      f"{projection.eta:%b %Y} · {projection.monthly:,.0f}/mo")
+        else:
+            detail = (f"{projection.saved:,.0f} of {projection.target:,.0f} · "
+                      "not on track")
+        rows.append(Row(label=projection.name, value=projection.saved, detail=detail,
+                        reference={"kind": "goal", "id": projection.goal_id}))
+    off_track = sum(1 for projection in projections if not projection.on_track)
+    return widget_data(float(len(projections)), rows=rows,
+                       note=f"{off_track} off track" if off_track
+                       else "all on track" if projections else "no goals yet",
+                       off_track=off_track)
+
+
+@hook("ai_renewal_advisor")
+def ai_renewal_advisor(ctx: HookContext, config: dict) -> WidgetData:
+    renewals = det.upcoming_renewals(ctx.store, ctx.today, days=60)
+    recurring = det.recurring_payments(ctx.store)
+    by_category: dict[str, set[str]] = {}
+    for group in recurring:
+        latest = max(group.transactions, key=lambda txn: (txn.date or date.min, txn.id))
+        if latest.category:
+            by_category.setdefault(latest.category, set()).add(group.merchant)
+    overlapping = {category for category, merchants in by_category.items()
+                   if len(merchants) > 1}
+    rows = []
+    for occurrence in renewals[:8]:
+        category = getattr(occurrence.definition, "category", "") or ""
+        detail = f"due {occurrence.due:%d %b}"
+        if category:
+            detail += f" · {category}"
+        if category in overlapping:
+            detail += " · overlaps another subscription"
+        rows.append(Row(label=occurrence.name, value=occurrence.amount, sign=-1,
+                        detail=detail,
+                        reference={"kind": "item", "id": occurrence.item_id,
+                                   "date": occurrence.date.isoformat()}))
+    total = sum(occurrence.amount for occurrence in renewals)
+    overlaps = sum(1 for occurrence in renewals
+                   if (getattr(occurrence.definition, "category", "") or "")
+                   in overlapping)
+    return widget_data(total, rows=rows, sign=-1,
+                       note=f"{len(renewals)} renewals · {overlaps} overlapping"
+                       if renewals else "nothing due in the next 60 days",
+                       renewals=len(renewals), overlapping=overlaps)
+
+
+@hook("ai_canvas")
+def ai_canvas(ctx: HookContext, config: dict) -> WidgetData:
+    questions = [
+        "What changed this period?",
+        "Where did most of the money go?",
+        "What needs my attention?",
+    ]
+    return widget_data(
+        float(len(ctx.peers)),
+        rows=[Row(label=question, value=None, detail="ask about this canvas",
+                  reference={"kind": "chat", "prompt": question})
+              for question in questions],
+        note=(f"{len(ctx.peers)} tile in view" if len(ctx.peers) == 1
+              else f"{len(ctx.peers)} tiles in view") if ctx.peers else "no tiles in view",
+        peers=list(ctx.peers),
+    )
+
+
+@hook("ai_tile_builder")
+def ai_tile_builder(ctx: HookContext, config: dict) -> WidgetData:
+    tiles = sorted(ctx.store.doc.custom_tiles,
+                   key=lambda tile: (tile.updated_at or datetime.min, tile.id),
+                   reverse=True)
+    rows = [
+        Row(label=tile.title or tile.id, value=None,
+            detail=f"{tile.kind} · {' '.join(tile.sql.split())[:80]}",
+            reference={"kind": "tile", "id": tile.id})
+        for tile in tiles[:8]
+    ]
+    return widget_data(float(len(tiles)), rows=rows,
+                       note=f"{len(tiles)} custom tile" if len(tiles) == 1
+                       else f"{len(tiles)} custom tiles" if tiles
+                       else "describe a metric to build one",
+                       tiles=len(tiles))
+
+
+@hook("alerts")
+def alerts(ctx: HookContext, config: dict) -> WidgetData | None:
+    """What the bell counts: open reviews plus imports that failed in the last week."""
+    items = rev.open_items(ctx.store)
+    cutoff = ctx.today - timedelta(days=7)
+    failures = []
+    for record in ctx.store.doc.imports:
+        if record.status != "error":
+            continue
+        when = record.imported_at.date() if record.imported_at else None
+        if when is None or when >= cutoff:
+            failures.append(record)
+    failures = failures[-5:]
+    if not items and not failures:
+        return None
+    rows = [
+        Row(label=item.question or "Category needed", value=None,
+            detail=f"review · {_REVIEW_REASONS.get(item.reason, item.reason)}",
+            reference={"kind": "review", "id": item.id,
+                       "transaction_id": item.transaction_id})
+        for item in items[:5]
+    ]
+    rows += [
+        Row(label=record.filename, value=None,
+            detail=f"import failed · {record.error or 'see import history'}",
+            reference={"kind": "import", "id": record.id})
+        for record in failures
+    ]
+    total = len(items) + len(failures)
+    return widget_data(
+        total,
+        rows=rows,
+        note=f"{total} need attention",
+        reviews=len(items),
+        import_errors=len(failures),
     )
 

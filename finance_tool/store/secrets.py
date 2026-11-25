@@ -29,15 +29,17 @@ from typing import Any
 from finance_tool import paths
 
 SECRET_KEYS = (
-    "simplefin_access_url",
     "llm_anthropic",
     "llm_openai",
     "llm_deepseek",
     "llm_openrouter",
     "feed_redbark",
-    "feed_banksync",
     "app_pin_hash",
 )
+
+# Credentials for feeds this app no longer supports are dropped on the next save rather
+# than kept as unread extras — a removed integration should leave no credential behind.
+REMOVED_KEYS = ("simplefin_access_url", "feed_banksync")
 
 REDACTED = "••••••••"
 
@@ -102,13 +104,11 @@ def _decode(stored: str) -> str | None:
 class Secrets:
     """The credential store. Values are plaintext in memory, encrypted in the file."""
 
-    simplefin_access_url: str | None = None
     llm_anthropic: str | None = None
     llm_openai: str | None = None
     llm_deepseek: str | None = None
     llm_openrouter: str | None = None
     feed_redbark: str | None = None
-    feed_banksync: str | None = None
     app_pin_hash: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -128,7 +128,8 @@ class Secrets:
         for key in SECRET_KEYS:
             stored = data.get(key)
             known[key] = _decode(stored) if isinstance(stored, str) and stored else None
-        extra = {k: v for k, v in data.items() if k not in SECRET_KEYS}
+        extra = {k: v for k, v in data.items()
+                 if k not in SECRET_KEYS and k not in REMOVED_KEYS}
         return cls(extra=extra, **known)
 
     def has(self, key: str) -> bool:

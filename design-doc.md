@@ -43,9 +43,9 @@ standard.
 One person managing their own finances — recurring bills, a few subscriptions shared with
 housemates or family, savings goals, and a bank account to reconcile against.
 
-A **desk tool, not a lifestyle app**. Precise and information-dense rather than simplified,
-closer to a terminal than to a consumer finance app. Used deliberately and regularly, at a
-desk, by someone who wants the real number rather than a comfortable one.
+A **desk tool, not a lifestyle app**. Precise and information-dense rather than simplified:
+a budgeting app for someone who wants the real number rather than a comfortable one. Used
+deliberately and regularly, at a desk.
 
 ## 3. What it does
 
@@ -54,7 +54,7 @@ desk, by someone who wants the real number rather than a comfortable one.
 | **Recurring ledger** | Income and expense items with recurrence rules (weekly, monthly, custom intervals, day-of-month), start and end dates, due dates, priorities, nesting. |
 | **Occurrence-level editing** | Change or cancel a single occurrence of a recurring item without rewriting the ones already past. |
 | **Bank import** | CSV and OFX statements, with column detection for headerless exports. |
-| **Bank sync** | Live transactions via SimpleFIN through an Australian CDR bridge. Opt-in. |
+| **Bank sync** | Live transactions via Redbark through an Australian CDR bridge. Opt-in. |
 | **Reconciliation** | Dedupe on stable external ids; auto-categorise against user rules; review unmatched. |
 | **Shared plans** | Split subscriptions and costs with named people; per-occurrence shares; settle-up. |
 | **Savings goals** | Target-based goals linked to expenses, with a projected completion date. |
@@ -465,29 +465,26 @@ transaction is the worst failure mode available.
 Imports report both counts: how many were new, and how many were skipped as duplicates.
 A skip count that looks wrong is a signal, not noise.
 
-## 22. Bank sync — SimpleFIN
+## 22. Bank sync — Redbark
 
-**Why SimpleFIN and not Basiq.** Live Australian bank data is only available through the
-Consumer Data Right, which requires an Accredited Data Recipient — something a personal
-desktop app cannot be. Both Basiq and SimpleFIN sit behind that; SimpleFIN reaches it
-through an Australian bridge (Redbark) with a fraction of the process: *paste a token*
-instead of *create a developer account, register an app, exchange API keys*, one endpoint
-instead of four, and no version header.
+**Why a bridge.** Live Australian bank data is only available through the Consumer Data
+Right, which requires an Accredited Data Recipient — something a personal desktop app
+cannot be. Redbark sits behind that as an Australian bridge: the user supplies its API key,
+and the app reads accounts and transactions directly from it. Opt-in, and off by default
+so file import remains the always-on path.
 
-**The trade.** SimpleFIN returns **no category** — only a description. Categorisation is
-therefore entirely this app's own problem, which makes §24 the load-bearing part of the
-whole sync feature rather than a nicety.
+**The trade.** A feed's category is someone else's vocabulary. It is applied only on an
+exact match with this app's taxonomy, and never to a transfer or to "uncategorised", so
+§24's categorisation is still the load-bearing part of the whole feature.
 
-**Shape.** Three entry points, stdlib `urllib` only, no new dependency:
+**Shape.** Two entry points, stdlib `urllib` only, no new dependency:
 
 | Function | Does |
 |---|---|
-| `claim(token) -> access_url` | Base64-decode the pasted token, `POST` it, get back an Access URL. A `403` means the token was already claimed → clear message, no retry. |
-| `fetch_accounts(access_url, since) -> [Account]` | Walk accounts and their transactions; map epoch → ISO date, keep the app's sign convention. |
-| `sync(access_url, since) -> ImportSummary` | Feed the transactions through the import pipeline (§19). |
+| `fetch_redbark(api_key, since, today) -> FetchResult` | Page through accounts and their transactions; map them into the shared typed result, keeping the app's sign convention. |
+| `run_sync(store, secrets, today) -> SyncResult` | Pick the provider, read its credential, and feed the rows through the import pipeline (§19). |
 
-**The Access URL is the credential** — it embeds Basic Auth. It gets the same treatment as
-any secret (§13).
+**The API key is the credential.** It gets the same treatment as any secret (§13).
 
 **Incremental.** A per-account high-water mark (the last `posted` epoch seen) is persisted
 and passed as the start date, so each sync pulls the delta instead of re-fetching and
@@ -674,7 +671,7 @@ class WidgetData:
 | **Pure** | Same `ctx`, same output. No clocks — `today` is injected. This is what makes output memo-cacheable and screenshots reproducible. |
 | **No runtime loading** | Hooks are supplied in code at build time. No plugins directory, no `importlib`, no third-party script executed against a live ledger. |
 | **Band-aware, not band-dependent** | A hook may return only what its band can show, but never different *values* per band. |
-| **Absence is `None`** | A hook with no data returns `None`; the widget hides and the grid reflows. Never a zero that means "unknown". |
+| **Absence is `None`** | A hook with no data returns `None`; the tile reads **No data** in place. Never a zero that means "unknown". |
 
 **Custom data-processing widgets.** A derived widget — `x over y`, a delta, a share of
 total — is **not a new widget class**. It is an ordinary catalogue widget handed a
@@ -799,15 +796,15 @@ free of image dependencies.
 | `Escape` | Exit edit mode, close a popout, clear a filter |
 
 Focus is always visible (§30's focus ring) and every action reachable by mouse is reachable
-by keyboard — which is both the accessibility floor and what makes the app feel like the
-terminal it's trying to be.
+by keyboard — which is both the accessibility floor and what keeps the app quick for
+someone who uses it every day.
 
 ## 32. Key states
 
 | State | Behaviour |
 |---|---|
-| **First run** | The seeded canvas with default widgets; one teaching block if there's no data — not fourteen empty tiles. |
-| **Widget with no data** | Hides itself; the grid reflows. Never holds space as an empty tile. |
+| **First run** | The seeded canvas with default widgets; one teaching block if there's no data, and the tiles that have nothing to show say so. |
+| **Widget with no data** | Stays in place and reads **No data**; never a zero, never a blank frame. |
 | **Partial data** | One point in a trend: show the number, suppress the series. |
 | **Resize below floor** | Snaps back with a 120ms ease-out. No error, no dialog. |
 | **Narrow window** | Below 1100px the grid drops to 6 columns and tiles step down a band. 12-column geometry is retained so widening restores the layout. |
@@ -845,7 +842,7 @@ This is the app's visual regression harness and the reason every animation lives
 | **0 — Foundations** | Repo layout, the layering rule, the theme token module, data model dataclasses, store with atomic writes and `schema_version`. | The store round-trips a fixture document; a test proves no engine module imports Qt. |
 | **1 — Engine** | Recurrence, periods, ledger totals, then analytics, goals, shared, tracker, detection, search — each with tests before the next begins. | Every function returns correct values for a fixture store with hand-computed expectations. |
 | **2 — Import** | Normalisation, CSV column detection, OFX, identity and dedupe, categorisation rules and suggestions, reconciliation. | A fixture statement imports end-to-end; dedupe discards a re-imported file exactly; categorisation coverage ≥80% by count and value (§24). |
-| **3 — Sync** | SimpleFIN `claim` / `fetch_accounts` / `sync` with a stubbed HTTP layer; incremental high-water mark; revocation and expiry states; the settings flag. | Sync against the stub is idempotent — running it twice imports nothing the second time. |
+| **3 — Sync** | Redbark `fetch_redbark` / `run_sync` with a stubbed HTTP layer; incremental high-water mark; revocation and expiry states; the settings flag. | Sync against the stub is idempotent — running it twice imports nothing the second time. |
 | **4 — Shell** | Nav rail with the canvas list, header, stack, palette, search, fluid scale, `--shot`. One seeded canvas, no widgets. | Launches; creates, renames and deletes canvases; refuses the last delete. |
 | **5 — Canvas** | Dot grid, vertical extension, tile primitive, drag/resize, bands, layout persistence, edit mode, tray. | A dummy widget can be added, moved past the fold, resized, removed, and survives restart. |
 | **6 — Widgets** | The catalogue (§29) in value order: hero, period summary, ledgers, due-soon, metric strip, then charts — each behind a data hook. | Each widget's numbers match the engine's for the same fixture, and `--shot` gives a visual diff per surface. |

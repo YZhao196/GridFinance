@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 
 import pytest
 
@@ -8,7 +8,21 @@ from finance_tool.hooks import cache as hc
 from finance_tool.hooks import library
 from finance_tool.hooks import templates as ht
 from finance_tool.hooks.types import HookContext, Row, WidgetData, widget_data
-from finance_tool.store.entities import Settings, StoreDocument, Transaction
+from finance_tool.store.entities import (
+    EXPENSE,
+    Account,
+    AuditEntry,
+    ChatMessage,
+    CustomTile,
+    Goal,
+    ImportRecord,
+    Item,
+    Note,
+    Rule,
+    Settings,
+    StoreDocument,
+    Transaction,
+)
 from finance_tool.store.store import Store
 
 from fixtures import TODAY, build_store
@@ -387,3 +401,341 @@ def test_the_review_widget_appears_when_only_queued_rows_remain():
     assert data.value == 1
     assert data.extra["queued"] == 1
     assert "waiting for review" in data.note
+
+
+def _queued_store() -> Store:
+    store = Store(doc=StoreDocument(transactions=[Transaction(
+        id="t_low", date=date(2026, 10, 3), amount=-10.0, description="MYSTERY",
+        merchant="Mystery Co", account="a_everyday", category="Housing",
+        category_source="llm", category_confidence=0.4, needs_review=True)]),
+        settings=Settings(), data_dir=None)
+    review.queue(store, store.view().transaction("t_low"), reason="low_confidence",
+                 options=["Groceries", "Housing"], suggested_category="Housing",
+                 suggested_confidence=0.4)
+    return store
+
+
+def _context(store: Store) -> HookContext:
+    return HookContext(store=store.view(), lens="month", start=OCTOBER[0],
+                       end=OCTOBER[1], label="October 2026", today=TODAY)
+
+
+def test_the_pending_categorisation_tile_shows_the_queue():
+    store = _queued_store()
+
+    data = library.pending_categorisation(_context(store), {})
+
+    assert data is not None
+    assert data.value == 1
+    assert data.rows[0].label == "Mystery Co"
+    assert "Housing" in data.rows[0].detail
+    assert data.rows[0].reference["kind"] == "review"
+    assert data.extra["suggested"] == 1
+    assert data.extra["reasons"] == {"low_confidence": 1}
+
+
+def test_pending_categorisation_is_absent_when_the_queue_is_empty():
+    store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
+
+    assert library.pending_categorisation(_context(store), {}) is None
+
+
+def test_the_chat_tile_is_present_before_the_first_message():
+    store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
+
+    data = library.ai_chat(_context(store), {})
+
+    assert data.is_empty is False
+    assert data.rows == []
+    assert "ask" in data.note
+    assert data.extra["messages"] == 0
+
+
+def test_the_chat_tile_previews_the_last_exchange_as_markdown():
+    store = Store(doc=StoreDocument(messages=[
+        ChatMessage(id="m1", role="user", content="How much did I spend?"),
+        ChatMessage(id="m2", role="assistant",
+                    content="**$42.00** on groceries.\n\n- Coles"),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.ai_chat(_context(store), {})
+
+    assert [row.label for row in data.rows] == ["You", "Assistant"]
+    assert data.rows[-1].detail == "**$42.00** on groceries. - Coles"
+    assert data.rows[-1].reference["kind"] == "chat"
+    assert data.extra["messages"] == 2
+
+
+def test_alerts_count_reviews_and_only_recent_import_failures():
+    store = _queued_store()
+    store.doc.imports.extend([
+        ImportRecord(id="im_old", filename="old.pdf", status="error",
+                     error="unreadable", imported_at=datetime(2026, 9, 1, 9, 0)),
+        ImportRecord(id="im_new", filename="new.pdf", status="error",
+                     error="bad row", imported_at=datetime(2026, 10, 5, 9, 0)),
+    ])
+
+    data = library.alerts(_context(store), {})
+
+    assert data is not None
+    assert data.value == 2
+    assert data.extra == {"reviews": 1, "import_errors": 1}
+    assert {row.reference["kind"] for row in data.rows} == {"review", "import"}
+    assert "old.pdf" not in [row.label for row in data.rows]
+
+
+def test_alerts_are_absent_when_nothing_needs_attention():
+    store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
+
+    assert library.alerts(_context(store), {}) is None
+
+
+def test_the_notepad_lists_tabs_in_order():
+    store = Store(doc=StoreDocument(notes=[
+        Note(id="n_2", title="Second", body="later", order=1),
+        Note(id="n_1", title="First", body="**first**", order=0),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.notepad(_context(store), {})
+
+    assert [row.label for row in data.rows] == ["First", "Second"]
+    assert data.rows[0].detail == "**first**"
+    assert data.rows[0].reference == {"kind": "note", "id": "n_1"}
+    assert data.extra["tabs"] == 2
+
+
+def test_an_empty_notepad_is_a_considered_empty_state():
+    store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
+
+    data = library.notepad(_context(store), {})
+
+    assert data.is_empty is False
+    assert data.rows == []
+    assert data.note == "0 tabs"
+
+
+def test_accounts_overview_lists_each_balance_and_links_to_it():
+    store = Store(doc=StoreDocument(
+        accounts=[
+            Account(id="a_1", name="Everyday", kind="transaction", balance=100.0,
+                    currency="AUD", masked="****1234"),
+            Account(id="a_2", name="Savings", kind="savings", balance=500.0,
+                    currency="AUD"),
+        ],
+        transactions=[Transaction(id="t1", date=date(2026, 10, 1), amount=-10.0,
+                                  description="COLES", account="a_1")],
+    ), settings=Settings(), data_dir=None)
+
+    data = library.accounts_overview(_context(store), {})
+
+    assert data.value == 600.0
+    assert [row.label for row in data.rows] == ["Everyday", "Savings"]
+    assert data.rows[0].reference == {"kind": "account", "id": "a_1"}
+    assert "****1234" in data.rows[0].detail
+    assert data.extra["accounts"] == 2
+
+
+def test_top_merchants_links_to_the_merchant():
+    store = Store(doc=StoreDocument(transactions=[
+        Transaction(id="t1", date=date(2026, 10, 1), amount=-10.0,
+                    description="COLES 1234", merchant="Coles", account="a_1"),
+        Transaction(id="t2", date=date(2026, 10, 2), amount=-5.0,
+                    description="COLES 5678", merchant="Coles", account="a_1"),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.top_merchants(_context(store), {})
+
+    assert data.rows[0].label == "Coles"
+    assert data.rows[0].value == 15.0
+    assert data.rows[0].reference == {"kind": "merchant", "merchant": "COLES"}
+
+
+def test_recent_transactions_are_newest_first_and_link_to_the_row():
+    store = Store(doc=StoreDocument(
+        accounts=[Account(id="a_1", name="Everyday", currency="AUD")],
+        transactions=[
+            Transaction(id="t1", date=date(2026, 10, 1), amount=-10.0,
+                        description="COLES", account="a_1", category="Groceries"),
+            Transaction(id="t2", date=date(2026, 10, 3), amount=-20.0,
+                        description="DINNER", account="a_1"),
+        ]), settings=Settings(), data_dir=None)
+
+    data = library.transactions_recent(_context(store), {})
+
+    assert [row.reference["id"] for row in data.rows] == ["t2", "t1"]
+    assert data.rows[0].reference["kind"] == "transaction"
+    assert data.value == 2
+
+
+def test_import_history_names_failures():
+    store = Store(doc=StoreDocument(imports=[
+        ImportRecord(id="im_1", filename="ok.csv", source_type="csv",
+                     status="ok", rows_new=3,
+                     imported_at=datetime(2026, 10, 1, 9, 0)),
+        ImportRecord(id="im_2", filename="bad.pdf", source_type="pdf",
+                     status="error", error="unreadable",
+                     imported_at=datetime(2026, 10, 2, 9, 0)),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.import_history(_context(store), {})
+
+    assert [row.label for row in data.rows] == ["bad.pdf", "ok.csv"]
+    assert data.rows[0].reference == {"kind": "import", "id": "im_2"}
+    assert data.extra["failures"] == 1
+    assert "1 failed" in data.note
+
+
+def test_rules_overview_lists_active_rules_and_hits():
+    store = Store(doc=StoreDocument(rules=[
+        Rule(id="r_1", name="Coles", match="COLES", category="Groceries",
+             priority=10, hit_count=4),
+        Rule(id="r_2", name="Old", match="X", category="Shopping", priority=5,
+             active=False),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.rules_overview(_context(store), {})
+
+    assert data.value == 1
+    assert [row.label for row in data.rows] == ["Coles", "Old"]
+    assert data.rows[0].reference == {"kind": "rule", "id": "r_1"}
+    assert "4 hits" in data.rows[0].detail
+    assert "off" in data.rows[1].detail
+
+
+def test_spent_and_gained_follow_the_tile_period():
+    store = Store(doc=StoreDocument(transactions=[
+        Transaction(id="t1", date=date(2026, 10, 1), amount=-100.0,
+                    description="OCT", account="a_1", category="Groceries"),
+        Transaction(id="t2", date=date(2026, 9, 15), amount=-50.0,
+                    description="SEP", account="a_1", category="Dining & Takeaway"),
+        Transaction(id="t3", date=date(2026, 9, 20), amount=200.0,
+                    description="SEP INCOME", account="a_1", category="Income"),
+        Transaction(id="t4", date=date(2026, 10, 2), amount=300.0,
+                    description="OCT INCOME", account="a_1", category="Income"),
+    ]), settings=Settings(), data_dir=None)
+    context = _context(store)
+
+    october = library.spent(context, {})
+    september = library.spent(context, {"period": "month", "anchor": "2026-09-15"})
+    gained_october = library.gained(context, {})
+    gained_september = library.gained(context, {"start": "2026-09-01",
+                                                "end": "2026-09-30"})
+
+    assert october.value == 100.0 and october.extra["period"] == \
+        ["2026-10-01", "2026-10-31"]
+    assert september.value == 50.0
+    assert gained_october.value == 300.0
+    assert gained_september.value == 200.0
+
+
+def test_upcoming_expenses_lists_the_next_days():
+    store = Store(doc=StoreDocument(items=[
+        Item(id="d_rent", name="Rent", type=EXPENSE, amount=520.0,
+             start=date(2026, 10, 1),
+             recurrence={"rrule": "FREQ=MONTHLY;BYMONTHDAY=1"}),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.upcoming_expenses(_context(store), {"days": 30})
+
+    assert data.value == 520.0
+    assert data.rows[0].label == "Rent"
+    assert data.rows[0].reference["kind"] == "item"
+
+
+def test_ai_insight_finds_a_mover_and_a_new_merchant():
+    store = Store(doc=StoreDocument(transactions=[
+        Transaction(id="t1", date=date(2026, 10, 1), amount=-100.0,
+                    description="COLES", merchant="Coles", account="a_1",
+                    category="Groceries"),
+        Transaction(id="t2", date=date(2026, 9, 1), amount=-10.0,
+                    description="CAFE", merchant="Cafe", account="a_1",
+                    category="Dining & Takeaway"),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.ai_insight(_context(store), {})
+
+    labels = [row.label for row in data.rows]
+    assert "Groceries" in labels
+    assert "Coles" in labels
+    assert data.extra["facts"] >= 2
+
+
+def test_ai_anomalies_flags_a_duplicate_charge():
+    store = Store(doc=StoreDocument(transactions=[
+        Transaction(id="t1", date=date(2026, 10, 1), amount=-20.0,
+                    description="COLES", merchant="Coles", account="a_1"),
+        Transaction(id="t2", date=date(2026, 10, 1), amount=-20.0,
+                    description="COLES", merchant="Coles", account="a_1"),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.ai_anomalies(_context(store), {})
+
+    assert data.value == 1
+    assert data.rows[0].reference["kind"] == "transaction"
+    assert "appears 2 times" in data.rows[0].detail
+
+
+def test_ai_goal_coach_lists_each_goal_and_its_projection():
+    store = Store(doc=StoreDocument(goals=[
+        Goal(id="g_1", name="Trip", target=1000.0, saved=100.0),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.ai_goal_coach(_context(store), {})
+
+    assert data.rows[0].label == "Trip"
+    assert data.rows[0].reference == {"kind": "goal", "id": "g_1"}
+    assert data.value == 1.0
+
+
+def test_ai_renewal_advisor_lists_the_next_two_months():
+    store = Store(doc=StoreDocument(items=[
+        Item(id="d_rent", name="Rent", type=EXPENSE, amount=520.0,
+             start=date(2026, 10, 1), category="Housing",
+             recurrence={"rrule": "FREQ=MONTHLY;BYMONTHDAY=1"}),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.ai_renewal_advisor(_context(store), {})
+
+    assert [row.label for row in data.rows] == ["Rent", "Rent"]
+    assert data.value == 1040.0
+    assert data.rows[0].reference["kind"] == "item"
+
+
+def test_ai_canvas_answers_from_the_tiles_on_it():
+    store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
+    context = replace(_context(store), peers={"tile_a": WidgetData(value=1.0)})
+
+    data = library.ai_canvas(context, {})
+
+    assert data.value == 1.0
+    assert data.rows[0].reference["kind"] == "chat"
+    assert "1 tile in view" in data.note
+
+
+def test_ai_tile_builder_lists_custom_tiles():
+    store = Store(doc=StoreDocument(custom_tiles=[
+        CustomTile(id="ct_1", title="My metric", kind="metric",
+                   sql="SELECT 1 AS n"),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.ai_tile_builder(_context(store), {})
+
+    assert data.value == 1.0
+    assert data.rows[0].label == "My metric"
+    assert data.rows[0].reference == {"kind": "tile", "id": "ct_1"}
+
+
+def test_the_audit_tile_shows_newest_first():
+    store = Store(doc=StoreDocument(audit=[
+        AuditEntry(id="au_1", at=datetime(2026, 10, 1, 9, 0), actor="ai",
+                   action="set_category", target="t1"),
+        AuditEntry(id="au_2", at=datetime(2026, 10, 2, 9, 0), actor="mcp",
+                   action="create_note", target="n1"),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.audit_log(_context(store), {})
+
+    assert [row.label for row in data.rows] == ["create_note", "set_category"]
+    assert data.rows[0].detail == "mcp · n1"
+    assert data.rows[0].reference["kind"] == "audit"
+    assert data.extra["entries"] == 2

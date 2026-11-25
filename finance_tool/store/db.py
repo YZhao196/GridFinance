@@ -34,11 +34,14 @@ from typing import Any, get_args, get_origin
 from finance_tool.store.codec import decode_dataclass, encode
 from finance_tool.store.entities import (
     Account,
+    AuditEntry,
     Canvas,
     ChatMessage,
+    CustomTile,
     Goal,
     ImportRecord,
     Item,
+    Note,
     Person,
     ReviewItem,
     Rule,
@@ -48,7 +51,7 @@ from finance_tool.store.entities import (
     Transaction,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 
 DB_NAME = "store.db"
 
@@ -65,6 +68,9 @@ TABLES: dict[str, tuple[Any, str]] = {
     "reviews": (ReviewItem, "id"),
     "imports": (ImportRecord, "id"),
     "messages": (ChatMessage, "id"),
+    "notes": (Note, "id"),
+    "audit": (AuditEntry, "id"),
+    "custom_tiles": (CustomTile, "id"),
 }
 
 SETTINGS_TABLE = "settings"

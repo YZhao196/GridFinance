@@ -10,14 +10,14 @@ screen yet. References below to `ui/`, to `--shot` and to the widget catalogue d
 *reference frontend that was deleted* — kept because they record decisions worth reusing,
 not because that code is still here.
 
-Written 2026-10-07 against schema v1; §10 records the v2 extension. This document is the
-contract a new frontend reads.
+Written 2026-10-07 against schema v1; §10 records the extensions through schema v4. This
+document is the contract a new frontend reads.
 
 Read alongside `design-doc.md`, which is the specification, and `FRONTEND.md`, which is the
 interaction spec. This document describes what was *built*: the same decisions, plus the
 parts the spec left open, plus the traps that cost time.
 
-**Sizes.** 15.2k lines of backend / 51 files; 12.3k lines of tests. **1,146 tests passing**,
+**Sizes.** 16.2k lines of backend / 55 files; 12.5k lines of tests. **1,141 tests passing**,
 1 skipped (a POSIX file-mode check that cannot run on Windows). No `ui/`.
 
 ---
@@ -75,17 +75,20 @@ finance_tool/
     goals.py       shared.py      tracker.py   detect.py
     categorise.py  search.py      importers.py sync.py
     statements.py  intake.py      feeds.py     categories.py
-    review.py      classify.py    transfers.py exports.py
+    review.py      classify.py    transfers.py exports.py    audit.py
   hooks/
     types.py       HookContext, WidgetData, Row
+    scope.py       account and transfer scope applied before a hook runs
     templates.py   ratio, share_of, delta, cumulative, rolling_mean, scale, combine
     cache.py       memoisation keyed on store.version
-    library.py     the 35 hooks the widget catalogue calls
+    library.py     the 54 hooks the catalogue and the bell call
   llm/              provider-neutral chat + classification; lazy SDK imports
-  assistant/        chat loop, 15 tools, finance context
+  assistant/        chat loop, 25 tools, finance context
   query.py          read-only SQL over the store
+  tiles.py          run a saved custom-tile SELECT as WidgetData
   httpapi.py        local CDR-shaped read-only HTTP API, PIN-gated
-  mcp_server.py     stdio MCP server exposing the same tools as resources
+  assistant_api.py  loopback JSON bridge: context, tiles, SQL, and ask-the-finance-AI
+  mcp_server.py     stdio MCP server exposing the tools and delegation
   migrate_afm.py    one-way import of an AI Finance Manager database
   ui/               the only package that imports PyQt6 (currently absent)
 ```
@@ -229,14 +232,28 @@ rows_skipped, status, error, imported_at, span_start, span_end`.
 markdown), `tool_calls`, `raw` (the provider's own content blocks, replayed verbatim when
 needed) and `thinking` (the model's reasoning, stored apart from the answer).
 
+**`Note`** — one notepad tab: `id, title, body` (markdown), `order`, `created_at,
+updated_at`. The body is stored exactly as typed; the tab order is data, not view state.
+
+**`AuditEntry`** — an append-only record: `id, at, actor` (`user|ai|mcp`), `action, target,
+detail`. It lives in the store, so it is backed up and restored with the ledger. It is
+capped at 5,000 entries, oldest first, and `detail` is a summary — never a credential or a
+whole document.
+
+**`CustomTile`** — a declarative tile definition: `id, title, kind (metric|series|table),
+sql, value_column, label_column, x_column, y_column, unit, created_at, updated_at`. The
+`sql` is one read-only SELECT; `tiles.run_tile` executes it and maps the columns onto
+`WidgetData`. A definition is data, never code.
+
 **`Settings`** — preferences: `currency, lens, anchor, canvases, canvas_active,
 enable_bank_sync, animate`, plus `ai_provider, ai_model, ai_effort, ai_base_url, ai_writes,
-review_threshold, feed_provider, feed_include_pending, feed_banksync_bank_id,
+review_threshold, feed_provider, feed_include_pending,
 inbox_poll_minutes, feed_poll_minutes, onboarded`. `ai_writes` gates every assistant tool
 that mutates the store; credentials never live here (see §4.8).
 
-**`StoreDocument`** — `schema_version` plus eleven lists: `items, accounts, transactions,
-rules, goals, tracker, people, snapshots, reviews, imports, messages`.
+**`StoreDocument`** — `schema_version` plus fourteen lists: `items, accounts, transactions,
+rules, goals, tracker, people, snapshots, reviews, imports, messages, notes, audit,
+custom_tiles`.
 
 **`PlacedWidget` / `Canvas`** — layout data: `widget, x, y, w, h, config` on a 12-column
 grid. Layout is *data*, and the engine never reads it. A frontend may replace this
@@ -286,7 +303,7 @@ of strings and therefore a column rather than a structure. A `list` or `dict` be
 keyed by a date, and a table each would mean several joins for a query nobody writes.
 
 **`user_version` is the schema marker, not a write timestamp.** A new database is stamped
-with `dbm.SCHEMA_VERSION` (2) when it is created. An older database is upgraded on its next
+with `dbm.SCHEMA_VERSION` (4) when it is created. An older database is upgraded on its next
 *writable* open: `ensure_schema` creates missing tables, `upgrade_schema` adds missing
 columns inside one transaction using each field's dataclass default, and only then bumps
 `user_version`. A database written by a newer build is never relabelled, and a read-only
@@ -426,11 +443,11 @@ diff or hand to someone. It is what `atomic_write_json` is still for.
 
 ### 4.8 Secrets
 
-`data/secrets.json`, mode `0600` best-effort, holds eight keys:
+`data/secrets.json`, mode `0600` best-effort, holds six keys:
 
 ```
-simplefin_access_url   llm_anthropic   llm_openai   llm_deepseek
-llm_openrouter         feed_redbark    feed_banksync   app_pin_hash
+llm_anthropic   llm_openai   llm_deepseek
+llm_openrouter  feed_redbark   app_pin_hash
 ```
 
 **Values are encrypted with Windows DPAPI** (`CryptProtectData`/`CryptUnprotectData` through
@@ -892,7 +909,7 @@ description, external_id, raw)`, plus the optional `merchant`, `value_date`, `st
 `category` a statement or feed may know — so nothing downstream cares where a row came
 from. Dispatch sniffs the content: `%PDF-` magic, then CAMT's `<Document`/`camt.053`
 markers, then OFX, then CSV, using the suffix only as a hint. PDF support needs the
-`ingest` extra (§10.12) and reports its absence rather than failing obscurely.
+`ingest` extra (§10.15) and reports its absence rather than failing obscurely.
 
 **Column detection, not a fixed schema.** Headers win where they exist; where they do not,
 each column is scored against date and amount predicates over a sample, already-chosen
@@ -950,34 +967,33 @@ takes a `StoreView` and answers, `apply_reconciliation` takes the `Store` and wr
 the write goes through the path that bumps `store.version`. Two transactions cannot both
 claim one occurrence.
 
-### 5.12 `sync` — SimpleFIN
+### 5.12 `sync` — the shared half of a live feed
 
 ```python
-claim(token, *, transport=None) -> str                 # setup token → Access URL
-claim_and_store(secrets, token, *, transport=None, path=None) -> str
-revoke(secrets, *, path=None) -> None
-fetch_accounts(access_url, *, since=None, include_pending=False, transport=None) -> FetchResult
-sync(store, *, access_url, today, imported_at=None, lookback_days=90,
-     transport=None, rules=None, include_pending=False, since=None) -> SyncResult
-run_sync(store, secrets, *, today, imported_at=None, transport=None, rules=None) -> SyncResult
+run_sync(store, secrets, *, today, imported_at=None, transport=None, rules=None,
+         provider=None) -> SyncResult
+apply_fetch(store, fetched, *, provider, today, imported_at=None, rules=None) -> SyncResult
+provider_for(view, secrets=None, wanted=None) -> str
 sync_enabled(view, secrets=None) -> bool
+high_water_date(store, remote_id, provider=None) -> date | None
 ```
 
-Stdlib `urllib` only, no new dependency. The `Transport` protocol is the one seam tests
-stub: **nothing above it is protocol logic and nothing below it is.**
+Redbark is the only feed (§10.3). Its client returns a `FetchResult`; `apply_fetch` owns
+the part every feed shares, and `run_sync` is what a screen calls. Stdlib `urllib` only,
+no new dependency. The `Transport` protocol is the one seam tests stub: **nothing above it
+is protocol logic and nothing below it is.**
 
-- The **setup token** is base64 of a claim URL; `decode_token` refuses anything that does
-  not decode to a `http(s)` URL rather than guessing.
-- A `403` on claim means the token was already claimed — one clear message, no retry.
-- The **Access URL is the credential** (it embeds Basic Auth). `split_credentials` lifts
-  the credentials into an `Authorization` header and strips them from the request URL.
-- **SimpleFIN returns no category**, only a description. That is why §5.9 is the
-  load-bearing part of this feature rather than a nicety.
 - **`today` is required, not defaulted to the clock.** It decides the lookback window,
   so a caller who forgot it would reach for real time and make the run unreproducible.
 - **Incremental** by a per-account high-water mark (`Account.high_water`), pulled back by
   `OVERLAP_DAYS = 5` so a late-posted transaction is not missed. The overlap is re-fetched
   and deduped, which is cheaper than a gap.
+- **External ids are provider-scoped.** `provider_for` chooses the feed from an explicit
+  argument, then `Settings.feed_provider`, then whether the Redbark key exists; a stored
+  value naming a feed this build no longer has falls through to the key.
+- **Accounts are adopted, not duplicated.** A feed account joins an existing local account
+  only when its external id matches under the same provider, or when exactly one local
+  account matches its masked number or name **and** its currency.
 - **Only matching-currency accounts are imported.** A non-matching one is recorded and its
   balance kept so it is visible, but not one transaction from it is imported and it is
   never summed into net worth.
@@ -986,14 +1002,16 @@ stub: **nothing above it is protocol logic and nothing below it is.**
 - **A row whose posted date cannot be read is counted and warned about**, never filtered
   away silently. A transaction that disappears into "no new transactions" is exactly what
   §22 forbids.
+- **A failed account is named.** One failed account beside healthy ones is a partial
+  success whose `describe()` names it; every account failing is a failed sync, not an
+  empty one. A failed account never advances its watermark.
 
 **Failure states are explicit and this is the point of the module.** `SyncResult.ok`,
-`.error`, `.needs_reconnect`. A revoked connection (403), a lapsed bridge subscription
-(402) and an expired consent all surface as "reconnect required". `describe()` on a failure
-says "Sync failed: …" and can never be mistaken for "nothing new". There is a test that
-asserts a failed sync and an empty sync produce different results — a failed sync that
-looks like "no new transactions" is the failure mode that makes a user stop trusting the
-app.
+`.error`, `.needs_reconnect`. A revoked connection (403), a lapsed subscription (402) and
+an expired credential all surface as "reconnect required". `describe()` on a failure says
+"Sync failed: …" and can never be mistaken for "nothing new". There is a test that asserts
+a failed sync and an empty sync produce different results — a failed sync that looks like
+"no new transactions" is the failure mode that makes a user stop trusting the app.
 
 ---
 
@@ -1016,6 +1034,24 @@ class HookContext:
 
 def hook(ctx: HookContext, config: dict) -> WidgetData | None
 ```
+
+`config` carries two scope keys, applied by the dispatcher before the hook runs
+(`hooks/scope.py`):
+
+| Key | Meaning |
+|---|---|
+| `account` | An account id, or `"total"` / `"all"` / absent for every account. Only the hooks in `ACCOUNT_SCOPED` read bank data, and only they get a selector in the UI. |
+| `include_transfers` | Default false. When false, transactions in `Transfers` or `Credit Card Payment` are removed from the view before the hook sees it. |
+
+`scoped_context(ctx, config)` returns a context whose `store` is filtered to one account
+with transfer-kind rows removed; `HookCache.call` applies it, so every tile inherits both
+rules rather than each hook remembering them. `supports_account(hook_id)` tells a frontend
+when to draw the selector.
+
+`scope.config_span(ctx, config)` resolves a **per-tile period** for the tiles that ask for
+one: `start`/`end` for a custom range, or `period` (a lens) plus `anchor`; absent means the
+canvas span. `spent` and `gained` use it, so one tile can show September while the canvas
+stays on October.
 
 ```python
 @dataclass(frozen=True)
@@ -1047,7 +1083,7 @@ Rules:
 | **Pure** | Same `ctx`, same output. What makes output cacheable and shots reproducible. |
 | **No runtime loading** | Hooks are supplied in code at build time. No plugins directory, no `importlib`. |
 | **Band-aware, not band-dependent** | A hook may return only what its band shows, but never different *values* per band. |
-| **Absence is `None`** | A hook with no data returns `None`; the widget hides and the grid reflows. Never a zero that means "unknown". |
+| **Absence is `None`** | A hook with no data returns `None`; the tile reads **No data** in place. Never a zero that means "unknown". |
 
 `WidgetData.is_empty` is `value is None and not series and rows is None and not note and
 not extra`. Note the asymmetry: an explicitly empty `rows=[]` is **not** empty — it is a
@@ -1093,12 +1129,38 @@ peers_key)`. Two additions to the spec's stated key are load-bearing:
 
 A `None` result is cached too: absence is a result, and asking again should not recompute.
 
-### 6.4 The 35 hooks
+**Scope is applied before the hook, so it is part of the contract rather than the key's
+implementation.** `config.account` and `config.include_transfers` are in the key like any
+other config, and `scoped_context` runs inside `HookCache.call`; two accounts are two cache
+entries and can never be served each other's figures.
 
-`hooks/library.py` holds one function per catalogue entry, registered by id via
-`@hook("id")`. `get_hook(id)` and `hook_ids()` are the lookup. Each is a thin reading of
-the engine — if a hook needed arithmetic of its own, the arithmetic would belong in the
-engine where it can be tested without a display.
+### 6.4 The 54 hooks
+
+`hooks/library.py` holds one function per catalogue entry, plus `alerts` for the
+notification bell, registered by id via `@hook("id")`. `get_hook(id)` and `hook_ids()` are
+the lookup. Each is a thin reading of the engine — if a hook needed arithmetic of its own,
+the arithmetic would belong in the engine where it can be tested without a display.
+
+`pending_categorisation` reads the review queue rather than the uncategorised total;
+`ai_chat` returns the last exchange (raw markdown) for the chat tile's rest state, not a
+model call; `alerts` counts open reviews plus imports that failed in the last seven days,
+so the bell never carries a permanent badge from old history. `notepad` lists the note tabs
+(it never edits them) and `audit_log` reads the append-only record.
+
+`scope.ACCOUNT_SCOPED` names the hooks that read bank transactions or balances; those are
+the tiles that offer the account selector, and `supports_account(id)` is the lookup. The
+set is deliberately smaller than the catalogue: a plan-only tile scoped to one account
+would show zero actual spend against an unchanged plan.
+
+`accounts_overview`, `top_merchants`, `transactions_recent`, `import_history` and
+`rules_overview` turn AFM's pages into tiles without new storage. `spent` and `gained` use
+`scope.config_span` for a per-tile period, and `upcoming_expenses` lists the next N days of
+plan occurrences.
+
+The six AI tiles (`ai_insight`, `ai_anomalies`, `ai_goal_coach`, `ai_renewal_advisor`,
+`ai_canvas`, `ai_tile_builder`) are pure readings too: they compute the facts and rows, and
+the tile's action opens chat for narration. No hook calls a provider. `ai_canvas` reads
+`ctx.peers` (the placed tile ids); `ai_tile_builder` lists `store.custom_tiles`.
 
 ---
 
@@ -1166,6 +1228,31 @@ If a change breaks one of these, the change is wrong.
 28. **A review decision is a category or an explicit skip.** Resolving without a category
     clears the provisional guess and `needs_review` together; no row is left looking decided
     when it is not.
+29. **Every AI and MCP write is audited.** The entry names the actor, the action and its
+    target, and the log is append-only, capped at 5,000 entries, and travels with the store.
+30. **The assistant changes words and adds plan items, never imported money.** Categories,
+    notes, rules, upcoming expenses, notepad tabs, summaries and the profile — never an
+    imported transaction, an account, a balance, a deletion, an import, a bulk
+    recategorisation, a setting or a secret.
+31. **The assistant can read every table and every computed metric, but no secret.**
+    (`tests/test_assistant.py` selects from every table; `read_tile` covers the hooks.)
+32. **A tile never counts an internal transfer as spending or income.** The dispatcher
+    removes `Transfers` and `Credit Card Payment` rows before the hook runs; only an
+    explicit `include_transfers` view gets them back. (`hooks/scope.py`,
+    `tests/test_scope.py`)
+33. **Account scope is applied by the dispatcher, not by each hook**, and only the
+    `ACCOUNT_SCOPED` tiles offer it. Two accounts are two cache keys, so a figure computed
+    for one can never be shown for another.
+34. **A custom tile is a query, never code.** Its definition is one SELECT and column names,
+    validated by running it before saving; execution uses `query.run_query`'s `mode=ro`
+    connection and authorizer. A broken query is refused or shown as an error, never run
+    against the live store. (`finance_tool/tiles.py`)
+35. **An AI tile renders from pure facts.** No hook calls a provider; the tile's action
+    opens chat with its facts as context, so the canvas is deterministic and cacheable.
+36. **An external assistant cannot elevate a write.** MCP's `ask_finance_assistant` and the
+    bridge's `/ask` go through `assistant.chat.send` and `Settings.ai_writes`; they cannot
+    bypass a refusal, and every allowed write is audited. The bridge refuses to start
+    without a PIN and binds to loopback only. (`assistant_api.py`)
 
 ---
 
@@ -1309,22 +1396,20 @@ cannot be read stays in the inbox and is recorded as an error, not deleted.
 
 ```python
 fetch_redbark(api_key, *, since, today, include_pending=False, transport=None) -> FetchResult
-fetch_banksync(api_key, *, bank_id, since, today, include_pending=False, transport=None) -> FetchResult
 run_sync(store, secrets, *, today, imported_at=None, transport=None, rules=None) -> SyncResult
 ```
 
-Both feeds speak through the existing `Transport` protocol, so tests stub the wire and
-nothing above it is protocol logic. Pagination is followed to the end and a truncated page
-is an error, not a short ledger. Pending rows are skipped unless
+Redbark is the one live feed. It speaks through the existing `Transport` protocol, so
+tests stub the wire and nothing above it is protocol logic. Pagination is followed to the
+end and a truncated page is an error, not a short ledger. Pending rows are skipped unless
 `Settings.feed_include_pending`; a provider category is applied only on an exact taxonomy
 match, never to a transfer or to "uncategorised".
 
 `run_sync` picks the provider from an explicit argument, then `Settings.feed_provider`,
-then whichever credential exists (SimpleFIN first, for continuity with stores configured
-before the other feeds arrived), and keeps a per-account high-water mark with the five-day
-overlap. An account that failed is named with its reason; `SyncResult.ok` is true
-only if every requested account succeeded. A feed account is adopted as an existing local
-account only when exactly one account matches its masked number or name **and** currency.
+then the Redbark credential, and keeps a per-account high-water mark with the five-day
+overlap. An account that failed is named with its reason; `SyncResult.ok` is true only if
+every requested account succeeded. A feed account is adopted as an existing local account
+only when exactly one account matches its masked number or name **and** currency.
 
 ### 10.4 Categories, review, classification, transfers
 
@@ -1399,25 +1484,36 @@ load_history(store, limit=HISTORY_LIMIT) / clear(store)
 send(store, user_text, *, provider, today, now=None, save=False) -> dict
 ```
 
-Up to `MAX_TOOL_ROUNDS = 8` tool rounds, then a final answer with tools disabled. All 15
+Up to `MAX_TOOL_ROUNDS = 8` tool rounds, then a final answer with tools disabled. All 25
 tools are bound to GridFinance: `get_finance_context`, `search_transactions`,
 `get_spending_summary`, `list_uncategorised`, `list_review_items`, `list_categories`,
 `set_category`, `create_rule`, `add_note`, `write_summaries`, `read_profile`,
-`append_to_profile`, `list_recurring`, `upcoming_expenses`, `query_sql`.
+`append_to_profile`, `list_recurring`, `upcoming_expenses`, `list_notes`, `read_note`,
+`create_note`, `append_to_note`, `add_expense`, `create_custom_tile`,
+`list_custom_tiles`, `run_custom_tile`, `list_audit`, `read_tile`, `query_sql`.
+
+`read_tile` evaluates any hook by id, with a lens and anchor, and returns its `WidgetData`
+— that is how the model reads computed metrics (budget pace, projections, predictions)
+that are not columns in a table. `query_sql` covers every table. Together they give the
+assistant read access to the whole backend without importing a module or opening a second
+store.
 
 Mutating tools are gated by `Settings.ai_writes`; before the first write the loop captures a
 `before-ai` revision. Every write goes through the `Store`, and the caller decides when to
-save, so a failed tool round is not made durable by the chat loop itself. The transcript
-persists `content` as raw
-markdown, `thinking` separately, and the provider's raw blocks verbatim, because Anthropic
-requires its thinking blocks replayed on a later turn. History is repaired before sending:
-an incomplete tool round is trimmed and consecutive user turns are merged, so a half-saved
-transcript cannot make every later turn fail.
+save, so a failed tool round is not made durable by the chat loop itself. Every successful
+write appends an `AuditEntry` with the actor (`ai` or `mcp`). The transcript persists
+`content` as raw markdown, `thinking` separately, and the provider's raw blocks verbatim,
+because Anthropic requires its thinking blocks replayed on a later turn. History is
+repaired before sending: an incomplete tool round is trimmed and consecutive user turns are
+merged, so a half-saved transcript cannot make every later turn fail.
 
 ### 10.8 `mcp_server.py`
 
-`create_server(store=None, *, today=None, data_dir=None)` and `main()` expose the same tools
-over stdio MCP, with `finance://context` and `finance://accounts` resources. FastMCP 1.x is
+`create_server(store=None, *, today=None, data_dir=None)` and `main()` expose the same 25
+tools over stdio MCP, plus **`ask_finance_assistant(message, context="")`**, with
+`finance://context` and `finance://accounts` resources. The delegation tool calls
+`assistant.chat.send` with the configured provider and the same `ai_writes` gate; it is not
+in the finance model's own tool list, so the assistant cannot call itself. FastMCP 1.x is
 preferred and `mcp.server.mcpserver` (2.x) is the fallback. When no store is injected the
 server opens a fresh one per call; a write is permitted only under `Settings.ai_writes`, a
 `before-ai` revision precedes the first one, and the store is saved only when the tool
@@ -1450,6 +1546,33 @@ addressed by its external id or as `acc_<id>`. The PIN is compared as a SHA-256 
 `create=False`; a missing, corrupt or busy store is a 503 rather than an empty answer, and
 paging preserves the caller's filters. It never writes.
 
+**The assistant bridge.** `assistant_api.py` is a second loopback server, on `8765`, with a
+different shape because it can delegate to the finance AI. `ASSISTANT_API.md` is the
+user-facing guide to both this and the MCP server:
+
+```python
+Api(data_dir, pin_hash, provider_resolver=None, today=None)
+serve(*, data_dir=None, pin_hash=None, host="127.0.0.1", port=8765,
+      provider_resolver=None, today=None)
+main(argv=None) -> int
+```
+
+| Route | Does |
+|---|---|
+| `GET /health` | Liveness, no PIN. |
+| `GET /context` | The finance context text. |
+| `GET /hooks` | Every hook id and the account-scoped set. |
+| `GET /tiles/{hook}?lens=&anchor=&account=&include_transfers=` | One tile's `WidgetData`. |
+| `POST /query` `{"sql", "limit"}` | A read-only SELECT through `query.run_query`. |
+| `POST /ask` `{"message", "context"}` | Resolves the configured provider and calls `assistant.chat.send(..., save=True)`, returning the reply and tools used. |
+
+The PIN is **mandatory**: `main()` refuses to start without `secrets.app_pin_hash`, and
+every route except `/health` requires `Authorization: Bearer <PIN>` or `X-PIN`. Reads open
+the store with `create=False`; `/ask` opens it writable because the assistant may save its
+transcript and any allowed tool write. The bridge never elevates: `Settings.ai_writes`, the
+`before-ai` revision and the audit log apply exactly as they do in the app. Bodies are
+capped at 1 MB; requests are never logged.
+
 ### 10.11 `migrate_afm.py` — the one-way migration
 
 ```python
@@ -1474,7 +1597,48 @@ can simply be retried. `--dry-run` prints the same refusals as `problems` and ex
 when there are any. The report names every skipped row and every warning; nothing is dropped
 silently.
 
-### 10.12 Dependencies and entry points
+### 10.13 What the assistant may write
+
+The assistant may change **words** and add **plan items**, but it never touches imported
+money or an account balance. `Settings.ai_writes` is the master switch; with it off every
+tool below refuses and says so.
+
+| Surface | Allowed | Why |
+|---|---|---|
+| Transaction category, transaction note | Yes (`set_category`, `add_note`) | Annotations, one row at a time, reversible, audited. |
+| Categorisation rules | Yes (`create_rule`) | Deterministic, and the retroactive rows are reported. |
+| Upcoming expenses (plan items) | Yes (`add_expense`) | One planned expense at a time. It is the plan's expectation, not a transaction or a balance; audited and undoable. |
+| Notepad tabs | Yes (`create_note`, `append_to_note`) | The user's own scratch space; the assistant may add and append, never delete or rename. |
+| The profile file | Append only (`append_to_profile`) | Durable facts the user asked it to remember. |
+| Markdown summaries | Yes (`write_summaries`) | Generated files; the database remains the source of truth. |
+| Custom tile definitions | Yes (`create_custom_tile`) | One read-only query and column names, validated by running it; the model never supplies code, and it cannot delete a tile. |
+| Imported transaction amounts, dates, accounts, balances | **No** | That is the ledger itself, not a note about it. |
+| Deleting transactions, notes, rules or tiles | **No** | The user deletes; an AI cannot remove evidence. |
+| Bulk recategorisation, transfer filing | **No** | Changes many financial rows at once; the user runs it. |
+| Imports, inbox scans, feed syncs | **No** | Filesystem and network actions, not annotations. |
+| Settings, secrets, PIN, revisions, restore | **No** | Security and recovery stay in the user's hands. |
+
+MCP and the assistant bridge follow the same table with `actor="mcp"` / the same AI gate.
+Every allowed write appends an `AuditEntry`; the audit is the record of what the model did,
+and the `before-ai` revision is the undo. Neither surface can turn a refused write into an
+allowed one.
+
+### 10.14 What the assistant can read
+
+- **Every table.** `query_sql` runs one read-only SELECT on a `mode=ro` connection with an
+  authorizer; the schema help is derived from `db.TABLES`, so a new table is readable the
+  day it exists. A test selects from every table.
+- **Every computed metric.** `read_tile` evaluates any registered hook with a lens and
+  anchor and returns the same `WidgetData` the canvas would show, so budget pace, forecasts,
+  predictions and goal projections are readable without being stored.
+- **The user's words.** `list_notes` / `read_note`, `read_profile`, the chat transcript via
+  SQL, and `list_audit` for what changed.
+- **Custom tiles.** `list_custom_tiles` and `run_custom_tile` read the definitions and
+  their results, on the same read-only connection.
+- **Never a secret.** No tool returns `secrets.json`, an API key or the PIN; the database
+  does not contain them in the first place.
+
+### 10.15 Dependencies and entry points
 
 Core remains **stdlib only**. `pyproject.toml` declares optional extras:
 
@@ -1487,5 +1651,6 @@ Core remains **stdlib only**. `pyproject.toml` declares optional extras:
 | `all` | all of the above | — |
 
 Entry points: `python -m finance_tool.mcp_server` (stdio MCP),
-`python -m finance_tool.httpapi` (loopback API using the stored PIN), and
+`python -m finance_tool.httpapi` (read-only CDR API using the stored PIN),
+`python -m finance_tool.assistant_api` (PIN-required assistant bridge on 8765), and
 `python scripts/migrate_afm.py --help`. The backend is otherwise imported, not launched.

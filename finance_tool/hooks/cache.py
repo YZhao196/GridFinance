@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Hashable
 
+from finance_tool.hooks.scope import scoped_context
 from finance_tool.hooks.types import Hook, HookContext, WidgetData
 
 DEFAULT_MAXSIZE = 512
@@ -112,7 +113,9 @@ class HookCache:
         found, value = self.get(key)
         if found:
             return value
-        value = hook(ctx, dict(config or {}))
+        # The scope is applied here, once, so no hook has to remember it. `config` is part
+        # of the key, so a per-account result can never be served to another account.
+        value = hook(scoped_context(ctx, config), dict(config or {}))
         self.put(key, value)
         return value
 

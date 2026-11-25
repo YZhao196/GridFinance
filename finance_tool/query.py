@@ -95,23 +95,26 @@ def _has_separator(text: str) -> bool:
         index += 1
     return False
 
-SCHEMA_DOC = """
-items(id, parent_id, name, type, amount, start, end, category, tags, note, subscription)
-accounts(id, name, kind, balance, currency, external_id, provider, masked, balance_as_of)
-transactions(id, date, amount, description, account, category, tags, merchant, note,
-             category_source, category_confidence, needs_review, external_id, source,
-             status, value_date, rule_id, import_id)
-rules(id, match, category, tags, priority, name, match_type, amount_min, amount_max,
-      active, hit_count)
-goals(id, name, target, saved), tracker(id, name, quantity, per_use_amount, purchased_on)
-people(id, name, email, phone), snapshots(date, value)
-reviews(id, transaction_id, question, reason, status, suggested_category, resolved_category)
-imports(id, filename, source_type, account, rows_total, rows_new, rows_duplicate, status)
-messages(id, role, content, thinking)
+def _schema_doc() -> str:
+    """Every table the store writes, with its columns taken from the entity itself.
+
+    Built from ``db.TABLES`` rather than typed by hand, so a new field or collection is
+    readable by the assistant the moment it exists.
+    """
+    lines = [
+        f"{table}({', '.join(name for name, _kind in dbm.columns_for(cls))})"
+        for table, (cls, _key) in dbm.TABLES.items()
+    ]
+    lines.append(f"{dbm.CANVAS_TABLE}(id, name, widgets, position)")
+    lines.append(f"{dbm.SETTINGS_TABLE}(id, data)")
+    return "\n".join(lines) + """
 
 Amounts are decimal dollars: transactions are negative for money out, positive for money
 in. Dates are ISO strings (YYYY-MM-DD), so they compare lexicographically.
 """.strip()
+
+
+SCHEMA_DOC = _schema_doc()
 
 
 def run_query(sql: str, *, path: Path | None = None, limit: int = 200) -> dict[str, Any]:

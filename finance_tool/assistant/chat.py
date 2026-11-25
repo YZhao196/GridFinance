@@ -56,12 +56,15 @@ def _profile_text(store: Store) -> str:
     return text[:6000] + ("\n(truncated)" if len(text) > 6000 else "")
 
 
-def build_system(store: Store, *, today: date) -> str:
+def build_system(store: Store, *, today: date, context: str = "") -> str:
+    finance = finance_context(store.view(), today=today)
+    if context.strip():
+        finance += f"\n\nCanvas in view:\n{context.strip()}"
     return SYSTEM_TEMPLATE.format(
         today=today.isoformat(),
         currency=store.settings.currency or "AUD",
         profile=_profile_text(store) or "(empty)",
-        context=finance_context(store.view(), today=today),
+        context=finance,
     )
 
 
@@ -133,6 +136,7 @@ def send(
     today: date,
     now: datetime | None = None,
     save: bool = False,
+    context: str = "",
 ) -> dict:
     """One user turn, including whatever tool rounds the model needs.
 
@@ -152,7 +156,7 @@ def send(
         messages.append(neutral_user(user_text))
     _persist(store, "user", user_text, now=moment)
 
-    system = build_system(store, today=today)
+    system = build_system(store, today=today, context=context)
     reply_text = ""
     used: list[str] = []
 
@@ -193,7 +197,7 @@ def send(
                 store.save()
             try:
                 result = execute_tool(store, call.name, call.arguments,
-                                      today=today, now=moment)
+                                      today=today, now=moment, actor="ai")
                 is_error = False
             except Exception as exc:  # a failed tool is reported to the model
                 result = json.dumps({"error": str(exc)})

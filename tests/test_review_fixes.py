@@ -208,27 +208,22 @@ def test_the_renewal_timeline_ignores_a_node_that_holds_children():
 
 
 def test_a_synced_row_with_an_unreadable_date_is_counted_not_lost():
-    """Guarded: rows whose `posted` was unreadable were filtered out with no count and no
+    """Guarded: rows whose date was unreadable were filtered out with no count and no
     warning — a dropped transaction that looked like a successful sync."""
     store = Store(doc=StoreDocument(
         accounts=[Account(id="a1", name="Everyday", kind="transaction", currency="AUD")],
     ), data_dir=None)
     store.settings.enable_bank_sync = True
 
-    payload = {"accounts": [{"id": "acc", "name": "Everyday", "currency": "AUD",
-                             "balance": "100.00", "transactions": [
-                                 {"id": "ok", "posted": 1756684800, "amount": "-4.50",
-                                  "description": "CAFE LATTE"},
-                                 {"id": "bad", "posted": "not-a-date",
-                                  "amount": "-9.00", "description": "MYSTERY"},
-                             ]}]}
-
-    class Stub:
-        def request(self, method, url, *, data=None, headers=None):
-            return sy.Response(status=200, body=json.dumps(payload).encode())
-
-    result = sy.sync(store, access_url="https://u:p@bridge.example/sf", today=TODAY,
-                     transport=Stub())
+    feed = sy.FetchResult(accounts=[sy.RemoteAccount(
+        id="acc", name="Everyday", currency="AUD", balance=100.0,
+        transactions=[
+            sy.RemoteTransaction(id="ok", amount=-4.50, description="CAFE LATTE",
+                                 posted=date(2026, 9, 1), posted_epoch=1756684800),
+            sy.RemoteTransaction(id="bad", amount=-9.0, description="MYSTERY",
+                                 posted=None, posted_epoch=0),
+        ])], provider="redbark")
+    result = sy.apply_fetch(store, feed, provider="redbark", today=TODAY)
 
     assert result.ok is True
     assert result.imported == 1

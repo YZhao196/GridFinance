@@ -1,4 +1,4 @@
-"""Redbark and BankSync against a stubbed transport, and the provider-selection seam."""
+"""Redbark against a stubbed transport, and the provider-selection seam."""
 
 import json
 from dataclasses import dataclass, field
@@ -170,52 +170,6 @@ def test_one_failing_account_does_not_hide_the_other():
     assert by_id["acc_2"].transactions == []
 
 
-# ------------------------------------------------------------------- BankSync
-
-
-BANKSYNC_ACCOUNT = {
-    "id": "acc_1", "accountName": "ANZ Everyday", "accountType": "transaction",
-    "currency": "AUD", "accountNumber": "12345678",
-    "balance": "1234.56", "availableBalance": "1200.00",
-}
-
-
-def banksync_handler(call: Call):
-    if call.url.endswith("/accounts"):
-        return json_response({"data": [BANKSYNC_ACCOUNT]})
-    if "/transactions" in call.url:
-        if query(call).get("cursor") == "c2":
-            return json_response({"data": [
-                {"id": "t2", "date": "2026-11-02", "description": "SALARY",
-                 "amount": "2500.00", "category": "Mystery"},
-            ], "meta": {"hasMore": False}})
-        return json_response({"data": [
-            {"id": "t1", "date": "2026-11-01", "description": "COLES 1234",
-             "amount": "-57.80", "merchantName": "Coles", "category": "Groceries"},
-            {"id": "t3", "date": "2026-11-03", "description": "PENDING",
-             "amount": "-4.50", "pending": True},
-        ], "meta": {"hasMore": True, "cursor": "c2"}})
-    return json_response({}, 404)
-
-
-def test_banksync_maps_accounts_and_pages_by_cursor():
-    stub = Stub(banksync_handler)
-
-    fetched = feeds.fetch_banksync("bs-key", bank_id="bnk_anz", since=SINCE,
-                                   today=TODAY, transport=stub)
-
-    assert fetched.provider == "banksync"
-    account = fetched.accounts[0]
-    assert account.name == "ANZ Everyday"
-    assert account.balance == pytest.approx(1234.56)
-    assert [txn.id for txn in account.transactions] == ["t1", "t2"]
-    assert fetched.skipped_pending == 1
-    assert account.transactions[0].category == "Groceries"
-    assert account.transactions[1].category == "Mystery"
-    assert any("cursor=c2" in url for url in stub.urls)
-    assert stub.calls[0].headers["X-API-Key"] == "bs-key"
-
-
 def test_when_every_account_fails_the_sync_is_not_reported_as_empty():
     second = dict(REDBARK_ACCOUNT, id="acc_2", name="Savings")
 
@@ -236,17 +190,6 @@ def test_when_every_account_fails_the_sync_is_not_reported_as_empty():
     assert result.error is not None
     assert "Savings" in str(result.error) or "Everyday" in str(result.error)
     assert "failed" in result.describe().casefold()
-
-
-def test_banksync_409_names_the_reconnect_url():
-    stub = Stub(lambda call: json_response(
-        {"reconnectUrl": "https://banksync.example/reconnect"}, 409))
-    with pytest.raises(sy.SyncError) as caught:
-        feeds.fetch_banksync("k", bank_id="bnk_anz", since=SINCE, today=TODAY,
-                             transport=stub)
-    assert caught.value.needs_reconnect is True
-    assert "reconnect" in str(caught.value)
-    assert "https://banksync.example/reconnect" in str(caught.value)
 
 
 # ------------------------------------------------------------------ run_sync
@@ -308,25 +251,19 @@ def test_the_second_sync_asks_from_the_overlap():
 
 def test_the_provider_is_inferred_from_the_key():
     store = _store()
-    secrets = Secrets(feed_banksync="bs-key")
+    secrets = Secrets(feed_redbark="rb-key")
 
-    result = sy.run_sync(store, secrets, today=TODAY, transport=Stub(banksync_handler))
+    result = sy.run_sync(store, secrets, today=TODAY, transport=Stub(redbark_handler))
 
     assert result.ok is True
-    assert result.provider == "banksync"
+    assert result.provider == "redbark"
     assert result.imported == 2
-    by_external = {txn.external_id: txn for txn in store.doc.transactions}
-    assert by_external["t1"].category == "Groceries"
-    assert by_external["t2"].category is None       # "Mystery" is not one of ours
-    assert by_external["t2"].category_source == ""
 
 
-def test_a_stored_provider_wins_over_which_keys_exist():
-    store = _store(feed_provider="banksync")
-    secrets = Secrets(feed_redbark="rb-key", feed_banksync="bs-key")
+def test_a_removed_stored_provider_falls_back_to_the_redbark_key():
+    store = _store(feed_provider="banksync")     # a provider this build no longer has
+    secrets = Secrets(feed_redbark="rb-key")
 
-    assert sy.provider_for(store.view(), secrets) == "banksync"
-    store.settings.feed_provider = ""
     assert sy.provider_for(store.view(), secrets) == "redbark"
 
 
@@ -434,56 +371,6 @@ def test_truncated_redbark_pagination_is_an_error_not_partial_silence(monkeypatc
     assert any("pages" in error for error in fetched.errors)
 
 
-def test_banksync_more_pages_without_a_cursor_is_an_error():
-    def handler(call):
-        if call.url.endswith("/accounts"):
-            return json_response({"data": [BANKSYNC_ACCOUNT]})
-        return json_response({"data": [], "meta": {"hasMore": True}})
-
-    fetched = feeds.fetch_banksync("k", bank_id="bnk_anz", since=SINCE,
-                                   today=TODAY, transport=Stub(handler))
-
-    assert fetched.accounts[0].transactions == []
-    assert fetched.errors and "cursor" in fetched.errors[0]
-
-
-@pytest.mark.parametrize("status,reconnect,transient", [
-    (401, True, False),
-    (429, False, False),
-    (500, False, True),
-])
-def test_banksync_statuses_are_named(status, reconnect, transient):
-    stub = Stub(lambda call: sy.Response(status, b""))
-    with pytest.raises(sy.SyncError) as caught:
-        feeds.fetch_banksync("k", bank_id="bnk_anz", since=SINCE, today=TODAY,
-                             transport=stub)
-    assert caught.value.needs_reconnect is reconnect
-    assert caught.value.is_transient is transient
-
-
-def test_a_legacy_simplefin_account_is_not_hijacked_by_another_provider():
-    legacy = Account(id="a_old", name="Old Everyday", external_id="shared",
-                     provider="", balance=10.0)
-    store = Store(doc=StoreDocument(accounts=[legacy]),
-                  settings=Settings(enable_bank_sync=True, feed_provider="redbark"),
-                  data_dir=None)
-    account = dict(REDBARK_ACCOUNT, id="shared")
-
-    def handler(call):
-        if "/v1/accounts" in call.url:
-            return json_response({"data": [account], "pagination": {"hasMore": False}})
-        if "/v1/balances" in call.url:
-            return json_response({"data": []})
-        return json_response({"data": [], "pagination": {"hasMore": False}})
-
-    sy.run_sync(store, Secrets(feed_redbark="k"), today=TODAY, transport=Stub(handler))
-
-    assert store.view().account("a_old").provider == ""
-    created = store.view().account_by_external("shared", "redbark")
-    assert created is not None and created.id != "a_old"
-    assert store.view().account_by_external("shared", "simplefin").id == "a_old"
-
-
 def test_a_feed_balance_records_when_it_was_current():
     store = _store(feed_provider="redbark")
     sy.run_sync(store, Secrets(feed_redbark="k"), today=TODAY,
@@ -582,23 +469,6 @@ def test_redbark_offset_advances_by_rows_returned_not_by_the_echoed_limit():
     assert offsets == ["0", "1"]
 
 
-def test_banksync_accounts_paginate_by_cursor():
-    second = dict(BANKSYNC_ACCOUNT, id="acc_2", accountName="Savings")
-
-    def handler(call):
-        if "/accounts" in call.url and "/transactions" not in call.url:
-            if query(call).get("cursor") == "c2":
-                return json_response({"data": [second], "meta": {"hasMore": False}})
-            return json_response({"data": [BANKSYNC_ACCOUNT],
-                                  "meta": {"hasMore": True, "cursor": "c2"}})
-        return json_response({"data": []})
-
-    fetched = feeds.fetch_banksync("k", bank_id="bnk_anz", since=SINCE,
-                                   today=TODAY, transport=Stub(handler))
-
-    assert [account.id for account in fetched.accounts] == ["acc_1", "acc_2"]
-
-
 def test_malformed_pagination_is_treated_as_the_last_page():
     def handler(call):
         if "/v1/accounts" in call.url:
@@ -613,22 +483,6 @@ def test_malformed_pagination_is_treated_as_the_last_page():
 
     assert len(fetched.accounts) == 1
     assert [txn.id for txn in fetched.accounts[0].transactions] == ["r1"]
-
-
-def test_banksync_string_false_is_not_pending():
-    def handler(call):
-        if call.url.endswith("/accounts"):
-            return json_response({"data": [BANKSYNC_ACCOUNT]})
-        return json_response({"data": [
-            {"id": "t1", "date": "2026-11-01", "description": "COLES",
-             "amount": "-57.80", "pending": "false"},
-        ], "meta": {"hasMore": False}})
-
-    fetched = feeds.fetch_banksync("k", bank_id="bnk_anz", since=SINCE,
-                                   today=TODAY, transport=Stub(handler))
-
-    assert [txn.id for txn in fetched.accounts[0].transactions] == ["t1"]
-    assert fetched.skipped_pending == 0
 
 
 def test_creating_an_account_without_a_balance_says_so():
@@ -825,10 +679,10 @@ def test_a_noisy_feed_description_still_matches_the_raw_csv_row(tmp_path):
 def test_account_lookup_is_scoped_by_provider():
     document = StoreDocument(accounts=[
         Account(id="a_red", name="Red", external_id="shared", provider="redbark"),
-        Account(id="a_bank", name="Bank", external_id="shared", provider="banksync"),
+        Account(id="a_bank", name="Bank", external_id="shared", provider="legacy"),
     ])
     view = Store(doc=document, settings=Settings(), data_dir=None).view()
 
     assert view.account_by_external("shared", "redbark").id == "a_red"
-    assert view.account_by_external("shared", "banksync").id == "a_bank"
+    assert view.account_by_external("shared", "legacy").id == "a_bank"
     assert view.account_by_external("shared").id == "a_red"   # unscoped: first match

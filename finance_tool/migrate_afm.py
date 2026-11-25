@@ -172,7 +172,6 @@ SECRET_MAP = {
     "secret:llm:deepseek": "llm_deepseek",
     "secret:llm:openrouter": "llm_openrouter",
     "secret:feed:redbark": "feed_redbark",
-    "secret:feed:banksync": "feed_banksync",
 }
 
 

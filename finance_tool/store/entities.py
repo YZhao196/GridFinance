@@ -106,10 +106,10 @@ class Account:
     balance: float = 0.0
     currency: str = ""
     external_id: str | None = None
-    # §22: the simplefin high-water mark, so a sync pulls the delta.
+    # The feed's high-water mark, so a sync pulls only the delta.
     high_water: int | None = None
-    # Which feed produced this account (simplefin, redbark, banksync). External ids are
-    # only unique inside a provider, so matching must be scoped by it.
+    # Which feed produced this account (redbark). External ids are only unique inside a
+    # provider, so matching must be scoped by it.
     provider: str = ""
     # The masked number a statement prints ("****5678"), used to place an import when
     # the statement does not name its account.
@@ -341,6 +341,77 @@ class ChatMessage:
 
 
 @dataclass
+class Note:
+    """One tab of the notepad tile. The body is markdown, stored as typed."""
+
+    id: str
+    title: str = ""
+    body: str = ""
+    order: int = 0
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return encode(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Note":
+        return decode_dataclass(cls, data)
+
+
+@dataclass
+class AuditEntry:
+    """An append-only record of a change and who made it.
+
+    Deliberately not a log file: it lives in the store, so it is backed up, migrated and
+    travels with the ledger. Details are summaries, never credentials or full documents.
+    """
+
+    id: str
+    at: datetime | None = None
+    actor: str = ""               # user | ai | mcp
+    action: str = ""
+    target: str = ""
+    detail: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return encode(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AuditEntry":
+        return decode_dataclass(cls, data)
+
+
+@dataclass
+class CustomTile:
+    """A user- or assistant-defined tile: one read-only query and how to draw it.
+
+    Declarative on purpose. The model supplies a SELECT and column names, never code;
+    the runner (`finance_tool.tiles`) executes it on the same read-only connection the SQL
+    console uses.
+    """
+
+    id: str
+    title: str = ""
+    kind: str = "metric"          # metric | series | table
+    sql: str = ""
+    value_column: str = ""
+    label_column: str = ""
+    x_column: str = ""
+    y_column: str = ""
+    unit: str = ""
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return encode(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "CustomTile":
+        return decode_dataclass(cls, data)
+
+
+@dataclass
 class PlacedWidget:
     """One tile's position and configuration on a canvas (§26)."""
 
@@ -389,6 +460,9 @@ class StoreDocument:
     reviews: list[ReviewItem] = field(default_factory=list)
     imports: list[ImportRecord] = field(default_factory=list)
     messages: list[ChatMessage] = field(default_factory=list)
+    notes: list[Note] = field(default_factory=list)
+    audit: list[AuditEntry] = field(default_factory=list)
+    custom_tiles: list[CustomTile] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return encode(self)
@@ -423,7 +497,6 @@ class Settings:
     review_threshold: float = 0.6
     feed_provider: str = ""
     feed_include_pending: bool = False
-    feed_banksync_bank_id: str = "bnk_anz"
     inbox_poll_minutes: int = 15
     feed_poll_minutes: int = 60
     onboarded: bool = False

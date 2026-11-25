@@ -12,8 +12,8 @@ import pytest
 from finance_tool.store import db as dbm
 from finance_tool.store.store import Store
 
-# What Stage 0 added. The fixture writes today's schema and then removes exactly these,
-# so it is a real previous-version store rather than a hand-copied guess at one.
+# What later stages added. The fixture writes today's schema and then removes exactly
+# these, so it is a real previous-version store rather than a hand-copied guess at one.
 STAGE0_COLUMNS = {
     "accounts": ("provider", "masked", "balance_as_of"),
     "transactions": (
@@ -22,7 +22,7 @@ STAGE0_COLUMNS = {
     ),
     "rules": ("name", "match_type", "amount_min", "amount_max", "active", "hit_count"),
 }
-STAGE0_TABLES = ("reviews", "imports", "messages")
+STAGE0_TABLES = ("reviews", "imports", "messages", "notes", "audit", "custom_tiles")
 
 
 def _old_store(directory):

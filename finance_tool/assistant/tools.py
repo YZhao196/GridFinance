@@ -7,19 +7,25 @@ from datetime import date, datetime
 
 from finance_tool.assistant.context import finance_context
 from finance_tool.engine import analytics as an
+from finance_tool.engine import audit as auditlog
 from finance_tool.engine import categories as cats
 from finance_tool.engine import categorise as cat
 from finance_tool.engine import detect as det
 from finance_tool.engine import exports
 from finance_tool.engine import periods as per
 from finance_tool.engine import review
+from finance_tool.hooks import library as hooks
+from finance_tool.hooks.scope import scoped_context
+from finance_tool.hooks.types import HookContext
 from finance_tool.llm.base import ToolSpec
 from finance_tool import query as sqlquery
-from finance_tool.store.entities import Rule
+from finance_tool import tiles as custom_tiles
+from finance_tool.store.entities import EXPENSE, CustomTile, Item, Note, Rule
 from finance_tool.store.store import Store, StoreError, new_id
 
 WRITE_TOOLS = {"set_category", "create_rule", "add_note", "append_to_profile",
-               "write_summaries"}
+               "write_summaries", "create_note", "append_to_note", "add_expense",
+               "create_custom_tile"}
 MATCH_TYPES = {"contains", "equals", "regex", "merchant"}
 
 
@@ -39,6 +45,24 @@ def _date(value, default=None) -> date | None:
 def _category_names(view) -> list[str]:
     return sorted(set(cats.names()) | set(cat.categories_in_use(view)),
                   key=str.casefold)
+
+
+def _widget_payload(data) -> dict | None:
+    if data is None:
+        return None
+    return {
+        "value": data.value,
+        "delta": data.delta,
+        "sign": data.effective_sign,
+        "note": data.note,
+        "series": [[day.isoformat(), value] for day, value in (data.series or [])],
+        "rows": [
+            {"label": row.label, "value": row.value, "detail": row.detail,
+             "sign": row.sign, "tags": list(row.tags), "reference": row.reference}
+            for row in (data.rows or [])
+        ],
+        "extra": data.extra,
+    }
 
 
 def _transaction_payload(txn) -> dict:
@@ -117,6 +141,78 @@ TOOL_SPECS: list[ToolSpec] = [
              "Recurring payments due within the next N days (default 30).",
              {"type": "object", "properties": {"days": {"type": "integer"}},
               "additionalProperties": False}),
+    ToolSpec("list_notes",
+             "List the notepad tabs: id, title and a short preview.",
+             {"type": "object", "properties": {}, "additionalProperties": False}),
+    ToolSpec("read_note",
+             "Read one notepad tab in full, as markdown.",
+             {"type": "object", "properties": {"note_id": {"type": "string"}},
+              "required": ["note_id"], "additionalProperties": False}),
+    ToolSpec("create_note",
+             "Create a new notepad tab. The body is markdown.",
+             {"type": "object", "properties": {
+                 "title": {"type": "string"},
+                 "body": {"type": "string"}},
+              "additionalProperties": False}),
+    ToolSpec("append_to_note",
+             "Append markdown to an existing notepad tab, keeping what is there.",
+             {"type": "object", "properties": {
+                 "note_id": {"type": "string"},
+                 "text": {"type": "string"}},
+              "required": ["note_id", "text"], "additionalProperties": False}),
+    ToolSpec("add_expense",
+             "Add an upcoming expense to the plan — a bill, subscription or one-off. "
+             "The amount is a positive magnitude; the item is an expense.",
+             {"type": "object", "properties": {
+                 "name": {"type": "string"},
+                 "amount": {"type": "number"},
+                 "start": {"type": "string",
+                           "description": "ISO date the plan starts; defaults to today"},
+                 "recurrence": {"type": "string",
+                                "description": "RFC 5545 RRULE, e.g. "
+                                               "FREQ=MONTHLY;BYMONTHDAY=1"},
+                 "category": {"type": "string"},
+                 "due": {"type": "string"},
+                 "subscription": {"type": "boolean"}},
+              "required": ["name", "amount"], "additionalProperties": False}),
+    ToolSpec("create_custom_tile",
+             "Define a new tile from one read-only SELECT. The definition is validated by "
+             "running it; the model writes a query and column names, never code.",
+             {"type": "object", "properties": {
+                 "title": {"type": "string"},
+                 "sql": {"type": "string",
+                         "description": "One SELECT or WITH statement"},
+                 "kind": {"type": "string", "enum": ["metric", "series", "table"]},
+                 "value_column": {"type": "string"},
+                 "label_column": {"type": "string"},
+                 "x_column": {"type": "string"},
+                 "y_column": {"type": "string"},
+                 "unit": {"type": "string"}},
+              "required": ["title", "sql"], "additionalProperties": False}),
+    ToolSpec("list_custom_tiles",
+             "List the custom tiles and the query each one runs.",
+             {"type": "object", "properties": {}, "additionalProperties": False}),
+    ToolSpec("run_custom_tile",
+             "Run one custom tile's query and return its tile data.",
+             {"type": "object", "properties": {"tile_id": {"type": "string"}},
+              "required": ["tile_id"], "additionalProperties": False}),
+    ToolSpec("list_audit",
+             "Recent changes made by the user, the assistant or MCP, newest first.",
+             {"type": "object", "properties": {"limit": {"type": "integer"}},
+              "additionalProperties": False}),
+    ToolSpec("read_tile",
+             "Read any tile's computed data by its hook id. Omit hook_id to list every "
+             "tile id. This is how you read engine metrics that are not stored in tables.",
+             {"type": "object", "properties": {
+                 "hook_id": {"type": "string"},
+                 "lens": {"type": "string",
+                          "description": "week | month | quarter | year, default month"},
+                 "anchor": {"type": "string",
+                            "description": "ISO date inside the period, default today"},
+                 "config": {"type": "object",
+                            "description": "Optional: account (an id or 'total') and "
+                                           "include_transfers (default false)"}},
+              "additionalProperties": False}),
     ToolSpec("query_sql",
              "Run a read-only SQL SELECT against the ledger. Use this for anything the "
              "other tools cannot answer directly.\n\n" + sqlquery.SCHEMA_DOC,
@@ -132,7 +228,7 @@ def _profile_path(store: Store):
 
 
 def execute_tool(store: Store, name: str, args: dict | None, *,
-                 today: date, now: datetime | None = None) -> str:
+                 today: date, now: datetime | None = None, actor: str = "ai") -> str:
     args = args or {}
     if name in WRITE_TOOLS and not store.settings.ai_writes:
         return _json({"error": "The assistant is read-only. Turn on 'Allow ledger "
@@ -209,6 +305,161 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
         if name == "list_categories":
             return _json(_category_names(view))
 
+        if name == "list_notes":
+            notes = sorted(view.doc.notes,
+                           key=lambda note: (note.order, note.title.casefold(), note.id))
+            return _json([{
+                "id": note.id,
+                "title": note.title or "Untitled",
+                "preview": " ".join(note.body.split())[:160],
+                "order": note.order,
+                "updated_at": note.updated_at.isoformat() if note.updated_at else None,
+            } for note in notes])
+
+        if name == "read_note":
+            note = next((item for item in view.doc.notes
+                         if item.id == str(args.get("note_id") or "")), None)
+            if note is None:
+                return _json({"error": f"no note {args.get('note_id')!r}"})
+            return _json({"id": note.id, "title": note.title or "Untitled",
+                          "body": note.body, "order": note.order,
+                          "updated_at": note.updated_at.isoformat()
+                          if note.updated_at else None})
+
+        if name == "create_note":
+            title = str(args.get("title") or "").strip() or "Untitled"
+            body = str(args.get("body") or "")
+            order = max((note.order for note in store.doc.notes), default=-1) + 1
+            note = Note(id=new_id("notes"), title=title, body=body, order=order,
+                        created_at=moment, updated_at=moment)
+            store.doc.notes.append(note)
+            store.version += 1
+            auditlog.record(store, actor, "create_note", target=note.id,
+                            detail=title, now=moment)
+            return _json({"ok": True, "note_id": note.id, "title": title})
+
+        if name == "add_expense":
+            title = str(args.get("name") or "").strip()
+            if not title:
+                return _json({"error": "a name is required"})
+            try:
+                amount = float(args.get("amount"))
+            except (TypeError, ValueError):
+                return _json({"error": "amount must be a number"})
+            if amount <= 0:
+                return _json({"error": "amount must be greater than zero"})
+            rrule = str(args.get("recurrence") or "").strip()
+            if rrule and "FREQ=" not in rrule.upper():
+                return _json({"error": "recurrence must be an RFC 5545 RRULE with FREQ"})
+            item = Item(id=new_id("items"), name=title, type=EXPENSE, amount=amount,
+                        start=_date(args.get("start"), today),
+                        recurrence={"rrule": rrule} if rrule else None,
+                        due=str(args.get("due") or "").strip() or None,
+                        category=str(args.get("category") or "").strip(),
+                        subscription=bool(args.get("subscription")))
+            store.doc.items.append(item)
+            store.version += 1
+            auditlog.record(store, actor, "add_expense", target=item.id,
+                            detail=f"{title} ({amount:.2f})", now=moment)
+            return _json({"ok": True, "item_id": item.id, "name": title,
+                          "amount": amount})
+
+        if name == "append_to_note":
+            note = next((item for item in store.doc.notes
+                         if item.id == str(args.get("note_id") or "")), None)
+            if note is None:
+                return _json({"error": f"no note {args.get('note_id')!r}"})
+            text = str(args.get("text") or "").strip()
+            if not text:
+                return _json({"error": "nothing to append"})
+            note.body = (note.body.rstrip() + "\n\n" + text).strip()
+            note.updated_at = moment
+            store.version += 1
+            auditlog.record(store, actor, "append_to_note", target=note.id,
+                            detail=note.title or "Untitled", now=moment)
+            return _json({"ok": True, "note_id": note.id})
+
+        if name == "create_custom_tile":
+            title = str(args.get("title") or "").strip()
+            sql = str(args.get("sql") or "").strip()
+            kind = str(args.get("kind") or "metric").strip().lower()
+            if not title or not sql:
+                return _json({"error": "a title and a SELECT are required"})
+            if kind not in custom_tiles.KINDS:
+                return _json({"error": f"unknown tile kind {kind!r}"})
+            tile = CustomTile(
+                id=new_id("custom_tiles"), title=title, kind=kind, sql=sql,
+                value_column=str(args.get("value_column") or ""),
+                label_column=str(args.get("label_column") or ""),
+                x_column=str(args.get("x_column") or ""),
+                y_column=str(args.get("y_column") or ""),
+                unit=str(args.get("unit") or ""),
+                created_at=moment, updated_at=moment)
+            try:
+                preview = custom_tiles.run_tile(store, tile, limit=5)
+            except ValueError as exc:
+                return _json({"error": str(exc)})
+            store.doc.custom_tiles.append(tile)
+            store.version += 1
+            auditlog.record(store, actor, "create_custom_tile", target=tile.id,
+                            detail=f"{title} ({kind})", now=moment)
+            shape = (preview.value if preview.value is not None
+                     else len(preview.rows or []) or len(preview.series or []))
+            return _json({"ok": True, "tile_id": tile.id, "kind": kind,
+                          "preview": shape})
+
+        if name == "list_custom_tiles":
+            return _json([{
+                "id": tile.id,
+                "title": tile.title or tile.id,
+                "kind": tile.kind,
+                "sql": tile.sql,
+                "updated_at": tile.updated_at.isoformat()
+                if tile.updated_at else None,
+            } for tile in store.doc.custom_tiles])
+
+        if name == "run_custom_tile":
+            tile = next((entry for entry in store.doc.custom_tiles
+                         if entry.id == str(args.get("tile_id") or "")), None)
+            if tile is None:
+                return _json({"error": f"no custom tile {args.get('tile_id')!r}"})
+            try:
+                data = custom_tiles.run_tile(store, tile)
+            except ValueError as exc:
+                return _json({"error": str(exc)})
+            return _json({"tile": tile.id, "title": tile.title,
+                          "data": _widget_payload(data)})
+
+        if name == "list_audit":
+            limit = max(1, min(int(args.get("limit") or 50), 500))
+            return _json([{
+                "id": entry.id,
+                "at": entry.at.isoformat() if entry.at else None,
+                "actor": entry.actor,
+                "action": entry.action,
+                "target": entry.target,
+                "detail": entry.detail,
+            } for entry in auditlog.recent(view, limit=limit)])
+
+        if name == "read_tile":
+            hook_id = str(args.get("hook_id") or "").strip()
+            if not hook_id:
+                return _json({"hooks": hooks.hook_ids()})
+            hook = hooks.get_hook(hook_id)
+            if hook is None:
+                return _json({"error": f"unknown tile {hook_id!r}",
+                              "hooks": hooks.hook_ids()})
+            lens = per.normalise_lens(str(args.get("lens") or per.MONTH))
+            anchor = _date(args.get("anchor"), today)
+            start, end = per.range_for_lens(lens, anchor)
+            context = HookContext(store=view, lens=lens, start=start, end=end,
+                                  label=per.label_for(lens, (start, end)), today=today)
+            config = args.get("config") or {}
+            data = hook(scoped_context(context, config), config)
+            return _json({"hook": hook_id,
+                          "period": [start.isoformat(), end.isoformat()],
+                          "data": _widget_payload(data)})
+
         if name == "set_category":
             category = str(args.get("category") or "").strip()
             if category not in _category_names(view):
@@ -217,6 +468,8 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
                                              category, source="ai", now=moment)
             if txn is None:
                 return _json({"error": f"no transaction {args.get('transaction_id')!r}"})
+            auditlog.record(store, actor, "set_category", target=txn.id,
+                            detail=category, now=moment)
             return _json({"ok": True, "transaction_id": txn.id, "category": category})
 
         if name == "create_rule":
@@ -235,6 +488,8 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             store.doc.rules.append(rule)
             store.version += 1
             changed = cat.apply_rule_to_history(store, rule, now=moment)
+            auditlog.record(store, actor, "create_rule", target=rule.id,
+                            detail=f"{match_type}: {pattern} -> {category}", now=moment)
             return _json({"ok": True, "rule_id": rule.id,
                           "retroactively_categorised": changed})
 
@@ -246,10 +501,14 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             if txn.note != note:
                 txn.note = note
                 store.version += 1
+                auditlog.record(store, actor, "add_note", target=txn.id,
+                                detail="note updated", now=moment)
             return _json({"ok": True})
 
         if name == "write_summaries":
             written = exports.export_all(store, today=today)
+            auditlog.record(store, actor, "write_summaries",
+                            detail=f"{len(written)} file(s)", now=moment)
             return _json({"ok": True, "files": [str(path) for path in written]})
 
         if name == "read_profile":
@@ -268,6 +527,8 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             path = exports.ensure_profile(target)
             with path.open("a", encoding="utf-8") as handle:
                 handle.write(f"\n- {text}\n")
+            auditlog.record(store, actor, "append_to_profile", target=str(path),
+                            detail="profile updated", now=moment)
             return _json({"ok": True})
 
         if name == "list_recurring":
