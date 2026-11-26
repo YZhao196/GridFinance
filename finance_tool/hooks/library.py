@@ -1276,6 +1276,13 @@ def ai_tile_builder(ctx: HookContext, config: dict) -> WidgetData:
                        tiles=len(tiles))
 
 
+@hook("text_tile")
+def text_tile(ctx: HookContext, config: dict) -> WidgetData:
+    """A free markdown block. The text lives in the placed tile's config, not the store."""
+    text = str((config or {}).get("text") or "")
+    return widget_data(text=text, editable=True)
+
+
 @hook("alerts")
 def alerts(ctx: HookContext, config: dict) -> WidgetData | None:
     """What the bell counts: open reviews plus imports that failed in the last week."""

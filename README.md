@@ -7,8 +7,11 @@ machinery that connects them to statements, live feeds and an AI assistant.
 its tests and the documents are what exist. Everything runs from Python today.
 `FRONTEND.md` is the specification for the screen that replaces it.
 
-- `BACKEND.md` — the contract: store, engine, hooks, and the AFM-derived features.
-- `FRONTEND.md` — the interaction spec for the redesigned frontend.
+- `BACKEND.md` — the contract: store, engine, hooks, the AI features and the integration
+  surfaces.
+- `FRONTEND.md` — the build handoff for the redesigned frontend: every surface, component,
+  state and acceptance criterion.
+- `ASSISTANT_API.md` — connecting an external personal assistant over MCP or HTTP.
 - `design-doc.md` — the product specification both derive from.
 
 ## Requirements
@@ -44,7 +47,7 @@ python -m pip install -e ".[all]"
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,141 tests in a few seconds.
+The suite is Qt-free and needs no display. It currently runs 1,149 tests in a few seconds.
 
 ## Where data lives
 
@@ -78,6 +81,27 @@ Files are moved to `processed/` only after the store has been saved, and one sta
 one record in the import history even when it failed. Re-importing the same file imports
 nothing. A statement that does not name its account is placed by masked number or unique
 name, and refused if the answer is ambiguous.
+
+## Local models with Ollama
+
+Ollama is a first-class provider: no key, no cloud call. Install Ollama, pull a
+tool-capable model, then point GridFinance at it:
+
+```powershell
+ollama pull llama3.1
+```
+
+```powershell
+python -c "from finance_tool.store.store import Store; s = Store.load(); s.settings.ai_provider = 'ollama'; s.settings.ai_model = 'llama3.1'; s.settings.ai_base_url = 'http://localhost:11434'; s.save(); s.close()"
+```
+
+The Settings → Assistant provider list offers **Ollama** with a *List models* action (it
+reads `/api/tags`); a base URL with or without `/v1` is accepted and normalised. Leave the
+key empty. The same provider serves chat, classification, the AI tiles, MCP
+`ask_finance_assistant` and the assistant API's `/ask` and `/models`.
+
+Models without tool support can still classify, but the assistant's tools need a model that
+supports them; the error names the model rather than failing silently.
 
 ## Running the integration surfaces
 

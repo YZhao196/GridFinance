@@ -89,6 +89,7 @@ returns `401` without the right PIN and `503` if no PIN is configured.
 | `GET /health` | — | `{"status":"ok"}` |
 | `GET /context` | — | `{"context": "Accounts: …"}` |
 | `GET /hooks` | — | `{"hooks": […], "account_scoped": […]}` |
+| `GET /models` | — | Provider, model, configured flag, and Ollama's installed models |
 | `GET /tiles/{hook}?lens=month&anchor=2026-11-01&account=a_1&include_transfers=true` | — | That tile's `WidgetData`: `value`, `series`, `rows`, `note`, `extra`, `period` |
 | `POST /query` | `{"sql":"SELECT …","limit":200}` | `{"columns": […], "rows": […], "count": N}` |
 | `POST /ask` | `{"message":"…","context":"…"}` | `{"ok":true,"reply":"…","tools_used": […]}` |
@@ -157,3 +158,5 @@ Errors are `{"error":"…"}`. They are sentences meant to be shown, not stack tr
 | `502` from `/ask` | The provider rejected the call or timed out; the message names the provider error. |
 | `404` from `/tiles/…` | Use a hook id from `GET /hooks`. |
 | MCP tools missing | The server needs the `mcp` extra, and `/ask` needs the `ai` extra and a configured provider. |
+| Ollama `503` / “Could not reach Ollama” | Start Ollama and check the base URL; `GET /models` lists what is installed. |
+| Ollama model supports no tools | Choose a tool-capable model; classification still works on models without tools. |

@@ -113,6 +113,26 @@ class Api:
             return 200, {"hooks": hooks.hook_ids(),
                          "account_scoped": sorted(ACCOUNT_SCOPED)}
 
+        if route == "/models":
+            store = self._load()
+            try:
+                loaded = load_secrets(self._secret_file())
+                config = factory.resolve(store, loaded)
+                models: list[str] = []
+                if config["provider"] == "ollama":
+                    try:
+                        models = factory.list_models("ollama", config["base_url"])
+                    except LLMError as exc:
+                        raise ApiError(503, str(exc)) from exc
+                return 200, {
+                    "provider": config["provider"],
+                    "model": config["model"],
+                    "configured": config["configured"],
+                    "models": models,
+                }
+            finally:
+                store.close()
+
         if route.startswith("/tiles/"):
             hook_id = unquote(route[len("/tiles/"):])
             query = parse_qs(parts.query)

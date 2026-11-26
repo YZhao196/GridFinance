@@ -34,6 +34,14 @@ BASE_URLS = {
 LOCAL_PROVIDERS = {"ollama"}
 
 
+def _normalise_base_url(provider: str, url: str | None) -> str:
+    """Ollama's OpenAI-compatible endpoint lives under ``/v1``; accept the host too."""
+    value = (url or "").strip().rstrip("/")
+    if provider == "ollama" and value and not value.endswith("/v1"):
+        value += "/v1"
+    return value
+
+
 def _infer(secrets: Secrets) -> str:
     for provider in ("anthropic", "openai", "deepseek", "openrouter"):
         if secrets.has(KEY_FIELDS[provider]):
@@ -48,7 +56,8 @@ def resolve(store: Store, secrets: Secrets) -> dict[str, Any]:
         provider = _infer(secrets)
     model = settings.ai_model or DEFAULT_MODELS.get(provider, "")
     api_key = getattr(secrets, KEY_FIELDS[provider], None) if provider in KEY_FIELDS else None
-    base_url = settings.ai_base_url or BASE_URLS.get(provider, "")
+    base_url = _normalise_base_url(
+        provider, settings.ai_base_url or BASE_URLS.get(provider, ""))
     return {
         "provider": provider,
         "model": model,
@@ -75,7 +84,8 @@ def build(config: dict[str, Any]) -> Provider | None:
         from finance_tool.llm.openai_provider import OpenAIProvider
         return OpenAIProvider(api_key=config.get("api_key") or "ollama",
                               model=config["model"],
-                              base_url=config.get("base_url") or None,
+                              base_url=(_normalise_base_url(
+                                  provider, config.get("base_url")) or None),
                               label=provider)
     except ImportError:
         return None
@@ -90,6 +100,16 @@ def _sdk_ready(config: dict[str, Any]) -> bool:
 
 def get_provider(store: Store, secrets: Secrets) -> Provider | None:
     return build(resolve(store, secrets))
+
+
+def list_models(provider: str, base_url: str | None = None, *,
+                opener=None) -> list[str]:
+    """Models the provider reports. Only Ollama can be discovered locally."""
+    name = (provider or "").strip().lower()
+    if name != "ollama":
+        return []
+    from finance_tool.llm.ollama import list_models as discover
+    return discover(base_url or BASE_URLS["ollama"], opener=opener)
 
 
 def provider_status(store: Store, secrets: Secrets) -> dict[str, Any]:
@@ -122,7 +142,8 @@ def test_key(provider: str, model: str, api_key: str,
     if provider not in PROVIDERS:
         return False, f"Unknown provider {provider!r}."
     config = {"provider": provider, "model": model, "api_key": api_key,
-              "base_url": base_url or BASE_URLS.get((provider or "").lower(), ""),
+              "base_url": _normalise_base_url(
+                  provider, base_url or BASE_URLS.get(provider, "")),
               "effort": "low"}
     if not model:
         return False, f"Choose a model for {provider}."

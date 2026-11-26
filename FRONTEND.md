@@ -6,7 +6,7 @@ model, every surface, the component inventory, the build order and the acceptanc
 
 It is not a description of code that exists. It is what a new frontend must do, derived from
 three sources that do exist: `design-doc.md` (the product spec), `BACKEND.md` (the contract a
-frontend reads), and `hooks/library.py` (the 54 hook ids this frontend binds to).
+frontend reads), and `hooks/library.py` (the 55 hook ids this frontend binds to).
 
 Read with `BACKEND.md` open. Where this document names a figure, the engine computes it —
 the frontend renders, it does not calculate. That is §1's law and the reason the numbers on
@@ -327,7 +327,7 @@ user-editable; the merge candidates in §6.6 do not change them until a merge is
 | **People & shared** | People roster · Owed to you · Consumables · Cost-per-use |
 | **Review** | Uncategorised review · Pending categorisation · Categorisation rules |
 | **Assistant** | AI chat · Insight digest · Anomaly watch · Goal coach · Renewal advisor · Ask this canvas · Tile builder |
-| **Notes & system** | Notepad · Import history · Audit log |
+| **Notes & system** | Notepad · Text · Import history · Audit log |
 
 | | |
 |---|---|
@@ -430,9 +430,9 @@ from a spreadsheet of the same rows is a bug in the reader's head.
 
 ## 6. The catalogue
 
-53 widgets. Each has one `@hook("id")` for its data; the chat and notepad tiles are the two
-that also accept input, and custom tiles run their own saved query. **Bands are composition,
-not scaling** — a widget listed at Compact and Wide refers to two layouts.
+54 widgets. Each has one `@hook("id")` for its data; the chat, notepad and text tiles also
+accept input, and custom tiles run their own saved query. **Bands are composition, not
+scaling** — a widget listed at Compact and Wide refers to two layouts.
 
 Floors below are the smallest span at which the widget still says something true.
 
@@ -500,9 +500,10 @@ Floors below are the smallest span at which the widget still says something true
 | **Ask this canvas** | `ai_canvas` | S / W / T | 4×3 | Three starter questions and the number of tiles in view. Choosing one opens the chat with the placed tiles' ids as context (`assistant.chat.send(..., context=...)`), so the answer is about this canvas, not the whole ledger. |
 | **Tile builder** | `ai_tile_builder` | T / F | 6×4 | The custom tiles already built, each opening its definition. **Build a tile** opens chat; the assistant validates and saves a declarative tile through `create_custom_tile`. Empty reads `describe a metric to build one`. |
 | **Notepad** | `notepad` | S / W / T / F | 4×4 | A tabbed notes surface. A 32px tab strip at the top lists the `Note` titles in their stored order, with a `+` at the end; the active tab has a `PRIMARY` underline. The body is a markdown editor with a **Preview** toggle, so bold, italics, lists and code render. Double-click a tab to rename it; right-click offers Delete, **with a confirmation** naming the tab. The assistant may create and append tabs (`create_note`, `append_to_note`), never delete them. |
+| **Text** | `text_tile` | S / W / T / F | 3×2 | A free markdown block. Double-click the body (or use *Edit* in the header) to edit; `Ctrl+Enter` saves, `Escape` reverts, and `Enter` inserts a line break. Empty shows `Double-click to write.` The text is stored in the placed tile's `config.text`, so it belongs to that canvas position, not the ledger; there is no data binding and no store write beyond the canvas layout. |
 
-The chat and notepad tiles are the two canvases that accept input; their *data* still comes
-from pure hooks, so the cache and the "no competing figure" rule hold. The six AI tiles are
+The chat, notepad and text tiles are the three canvases that accept input; their *data*
+still comes from pure hooks, so the cache and the "no competing figure" rule hold. The six AI tiles are
 read-only: their action opens the chat popout with the tile's facts as context, and no
 provider is called while the canvas renders. Editing a note or sending a message goes
 through the store and `assistant/chat.py`, never by calling a provider or writing a table
@@ -546,7 +547,7 @@ One surface per kind, and the frontend must not invent a second path to any of t
 
 ### 6.6 The tile index
 
-All 53 tiles, in menu order within each home. **Nothing here is merged.** `●` marks a
+All 54 tiles, in menu order within each home. **Nothing here is merged.** `●` marks a
 same-data merge candidate, `○` an arguable one; they are recorded so the decision can be
 made later without re-reading the catalogue.
 
@@ -602,6 +603,7 @@ made later without re-reading the catalogue.
 | Ask this canvas | `ai_canvas` | Assistant | Assistant | |
 | Tile builder | `ai_tile_builder` | Assistant | Assistant | |
 | Notepad | `notepad` | Notes & system | Assistant | |
+| Text | `text_tile` | Notes & system | Assistant | |
 | Import history | `import_history` | Notes & system | Records | |
 | Categorisation rules | `rules_overview` | Review | Records | |
 | Audit log | `audit_log` | Notes & system | Records | |
@@ -656,6 +658,7 @@ Non-negotiables:
 | **Chat with no history** | The tile invites a question; it is not a *No data* tile. |
 | **Empty notepad** | One blank tab titled `Untitled`; the tile never disappears. |
 | **Empty audit log** | `No changes logged yet.` — a considered empty state, not *No data*. |
+| **Empty text tile** | `Double-click to write.` — the tile stays; it is never hidden. |
 | **No accounts** | Account selectors are hidden; bank tiles read **No data**. |
 | **Account removed** | A tile scoped to it falls back to `Total`, writes that config, and posts one note. |
 
@@ -741,7 +744,7 @@ point so the builder never has to guess how a control is wired.
 | **General** | Currency (disabled after any account or transaction exists, with the reason), default lens, animations, notes. | `Settings`, `store.notes` |
 | **Accounts** | Account rows: name, kind, currency, balance, masked number, provider. *Add account* (name, kind, currency, opening balance), edit, archive. | `store.accounts` |
 | **Feeds** | Redbark only: enabled, API key (masked; Replace/Remove), include pending, poll minutes, *Sync now*, last sync result, reconnect-required state. | `run_sync`, `Secrets.feed_redbark` |
-| **Assistant** | Provider, model, effort, base URL, key (masked) with *Test key*, status line, *Allow ledger edits* toggle, review threshold (0–100%), *Edit profile*. | `llm.factory.resolve/provider_status/test_key`, `Settings.ai_*` |
+| **Assistant** | Provider, model, effort, base URL, key (masked) with *Test key*, status line, *Allow ledger edits* toggle, review threshold (0–100%), *Edit profile*. With **Ollama**, the key fields are hidden, a *List models* action reads `/api/tags`, and a base URL with or without `/v1` is accepted. | `llm.factory.resolve/provider_status/test_key/list_models`, `Settings.ai_*` |
 | **Categorisation** | *Classify pending now* (needs a provider), *Find transfers* (§11.5), rule count with a link to Records, transfer-detection explanation. | `engine.classify`, `engine.transfers` |
 | **Data** | Inbox path and interval, *Scan now*, *Export all*, exports folder, *Import history*, backups/revisions, *Export JSON*, *Migrate from AFM* (§11.9). | `intake`, `exports`, `store.revisions/restore/export_json`, `migrate_afm` |
 | **Integrations** | HTTP API endpoint and copyable start command, PIN state, MCP copyable command. No keys. | `httpapi`, `mcp_server`, `Secrets.app_pin_hash` |
@@ -992,12 +995,12 @@ calls it.
 |---|---|---|
 | **0 — Shell** | App entry, theme module, store load, nav rail, header, empty canvas, palette skeleton. | The app opens an existing store, shows canvases and the header, and `tests/test_layering.py` still proves no Qt below `ui/`. |
 | **1 — Grid and tiles** | 12/6 grid, dot grid, tile cards, bands, drag/resize, edit mode, tile menu, hook cache. | Every catalogue hook renders at its floor; a resize snaps back below it; a restart restores the layout exactly. |
-| **2 — Core tiles** | Glance and Depth catalogues, data grids, empty/No data states, account and period selectors. | All 53 tiles exist; transfers are absent; account/period scoping matches the hooks; a `rows=[]` note renders, never a blank frame. |
+| **2 — Core tiles** | Glance and Depth catalogues, data grids, empty/No data states, account and period selectors. | All 54 tiles exist; transfers are absent; account/period scoping matches the hooks; a `rows=[]` note renders, never a blank frame. |
 | **3 — Editors and chrome** | Reference popouts, inline grid editing, command palette/search, notifications, keyboard map. | Every `reference` kind opens one surface; every mouse action has a keyboard path; focus is always visible. |
 | **4 — Review and settings** | Pending page, Settings sections, Import/inbox, transfers. | A review can be assigned, skipped and made into a rule; an import reports read/skipped/duplicates; a transfer can be found and filed; settings apply immediately and secrets never echo. |
 | **5 — AI** | Chat popout, six AI tiles, custom tiles and Tile builder, canvas context. | Chat renders markdown and Thinking; no canvas render calls a provider; a custom tile can be created, run, and survives restart; write-gated actions refuse with the reason. |
 | **6 — Records and integration** | Import history, rules, audit, SQL console, exports/profile, API/MCP/PIN cards, migration. | SQL is read-only and refuses writes; export writes FY files; PIN sets/removes; a dry run reports problems; a real migration verifies counts and totals. |
-| **7 — Hardening** | Accessibility pass, empty/error audit, packaging, performance. | AA on every token pairing; no string without sentence case; 53 tiles render in under the agreed budget; the built app starts from a clean data folder. |
+| **7 — Hardening** | Accessibility pass, empty/error audit, packaging, performance. | AA on every token pairing; no string without sentence case; 54 tiles render in under the agreed budget; the built app starts from a clean data folder. |
 
 **Performance budget** (reference machine, 20,000 transactions): cold start under 2s; canvas
 switch under 100ms with warm hooks; a hook recompute that changes one tile under 50ms;
@@ -1028,7 +1031,7 @@ Run against a copy of a real store before calling the build done.
 ## Appendix H — Definition of done
 
 - [ ] No module below `ui/` imports Qt; the layering test still passes.
-- [ ] All 53 built-in tiles render at floor and at Wide, with a considered empty state.
+- [ ] All 54 built-in tiles render at floor and at Wide, with a considered empty state.
 - [ ] Every interactive element has a focus ring, a keyboard path and a 32px target.
 - [ ] No colour-only status; no uppercase label; no exclamation mark; no emoji.
 - [ ] Transfers are absent from spending and income; account and period scope match the hooks.

@@ -28,14 +28,14 @@ class FakeProvider:
         return []
 
 
-def _store(tmp_path):
+def _store(tmp_path, **settings):
     store = Store(data_dir=tmp_path, doc=StoreDocument(
         accounts=[Account(id="a_1", name="Everyday", kind="transaction",
                           balance=100.0, currency="AUD")],
         transactions=[Transaction(id="t1", date=date(2026, 10, 1), amount=-42.0,
                                   description="COLES", account="a_1",
                                   category="Groceries")],
-    ), settings=Settings())
+    ), settings=Settings(**settings))
     store.save()
     store.close()
 
@@ -86,6 +86,19 @@ def test_context_hooks_and_tiles_are_readable(tmp_path):
     with pytest.raises(bridge.ApiError) as caught:
         api.get("/tiles/not_a_hook", headers)
     assert caught.value.status == 404
+
+
+def test_models_endpoint_reports_ollama_models(tmp_path, monkeypatch):
+    _store(tmp_path, ai_provider="ollama", ai_model="llama3.1")
+    monkeypatch.setattr(bridge.factory, "list_models",
+                        lambda provider, base_url: ["llama3.1:latest"])
+    api = _api(tmp_path)
+
+    status, payload = api.get("/models", {"X-PIN": PIN})
+
+    assert status == 200
+    assert payload["provider"] == "ollama"
+    assert payload["models"] == ["llama3.1:latest"]
 
 
 def test_query_is_read_only(tmp_path):

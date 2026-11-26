@@ -17,7 +17,7 @@ Read alongside `design-doc.md`, which is the specification, and `FRONTEND.md`, w
 interaction spec. This document describes what was *built*: the same decisions, plus the
 parts the spec left open, plus the traps that cost time.
 
-**Sizes.** 16.2k lines of backend / 55 files; 12.5k lines of tests. **1,141 tests passing**,
+**Sizes.** 16.3k lines of backend / 56 files; 12.6k lines of tests. **1,149 tests passing**,
 1 skipped (a POSIX file-mode check that cannot run on Windows). No `ui/`.
 
 ---
@@ -81,7 +81,7 @@ finance_tool/
     scope.py       account and transfer scope applied before a hook runs
     templates.py   ratio, share_of, delta, cumulative, rolling_mean, scale, combine
     cache.py       memoisation keyed on store.version
-    library.py     the 54 hooks the catalogue and the bell call
+    library.py     the 55 hooks the catalogue and the bell call
   llm/              provider-neutral chat + classification; lazy SDK imports
   assistant/        chat loop, 25 tools, finance context
   query.py          read-only SQL over the store
@@ -1134,7 +1134,7 @@ implementation.** `config.account` and `config.include_transfers` are in the key
 other config, and `scoped_context` runs inside `HookCache.call`; two accounts are two cache
 entries and can never be served each other's figures.
 
-### 6.4 The 54 hooks
+### 6.4 The 55 hooks
 
 `hooks/library.py` holds one function per catalogue entry, plus `alerts` for the
 notification bell, registered by id via `@hook("id")`. `get_hook(id)` and `hook_ids()` are
@@ -1152,8 +1152,10 @@ the tiles that offer the account selector, and `supports_account(id)` is the loo
 set is deliberately smaller than the catalogue: a plan-only tile scoped to one account
 would show zero actual spend against an unchanged plan.
 
-`accounts_overview`, `top_merchants`, `transactions_recent`, `import_history` and
-`rules_overview` turn AFM's pages into tiles without new storage. `spent` and `gained` use
+`text_tile` returns the markdown a placed tile carries in its own `config.text`; it writes
+nothing, and the frontend saves the text with the canvas layout. `accounts_overview`,
+`top_merchants`, `transactions_recent`, `import_history` and `rules_overview` turn AFM's
+pages into tiles without new storage. `spent` and `gained` use
 `scope.config_span` for a per-tile period, and `upcoming_expenses` lists the next N days of
 plan occurrences.
 
@@ -1465,7 +1467,11 @@ classification results, and two implementations:
 - **Anthropic**, with extended thinking (a budget, and a fallback when the model rejects
   it) and verbatim raw content blocks.
 - **OpenAI-compatible**, covering OpenAI, DeepSeek, OpenRouter and a local Ollama endpoint;
-  reasoning content is captured where the provider exposes it.
+  reasoning content is captured where the provider exposes it. Ollama needs no key, accepts
+  a host with or without `/v1` (normalised), and exposes its installed models through
+  `factory.list_models` (`/api/tags`). Classification omits `response_format` for Ollama
+  because not every model accepts it; the tolerant JSON parser handles the reply. A model
+  without tool support raises a message naming the model rather than a raw 400.
 
 The vendor SDKs are imported lazily inside the provider, so the core stays dependency-free.
 `factory.resolve/build/get_provider/provider_status/test_key` turn `Settings` + `Secrets`
@@ -1562,6 +1568,7 @@ main(argv=None) -> int
 | `GET /health` | Liveness, no PIN. |
 | `GET /context` | The finance context text. |
 | `GET /hooks` | Every hook id and the account-scoped set. |
+| `GET /models` | Provider, model, configured state, and Ollama's installed models. |
 | `GET /tiles/{hook}?lens=&anchor=&account=&include_transfers=` | One tile's `WidgetData`. |
 | `POST /query` `{"sql", "limit"}` | A read-only SELECT through `query.run_query`. |
 | `POST /ask` `{"message", "context"}` | Resolves the configured provider and calls `assistant.chat.send(..., save=True)`, returning the reply and tools used. |

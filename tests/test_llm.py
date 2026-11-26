@@ -1,5 +1,6 @@
 """Provider-neutral LLM plumbing, with fake SDKs and no network."""
 
+import json
 import sys
 import types
 
@@ -76,6 +77,38 @@ def test_ollama_test_key_does_not_claim_a_missing_key():
     ok, detail = factory.test_key("ollama", "", "")
     assert ok is False
     assert "Choose a model" in detail
+
+
+def test_ollama_accepts_a_host_and_adds_the_v1_suffix():
+    store = _store(ai_provider="ollama", ai_model="llama3.1",
+                   ai_base_url="http://localhost:11434")
+
+    assert factory.resolve(store, Secrets())["base_url"] == \
+        "http://localhost:11434/v1"
+
+    store.settings.ai_base_url = "http://localhost:11434/v1/"
+    assert factory.resolve(store, Secrets())["base_url"] == \
+        "http://localhost:11434/v1"
+
+
+def test_ollama_models_are_discovered_from_tags():
+    payload = json.dumps({"models": [
+        {"name": "llama3.1:latest"}, {"name": "qwen2.5:7b"},
+    ]}).encode()
+
+    models = factory.list_models("ollama", "http://ollama:11434/v1",
+                                 opener=lambda url: payload)
+
+    assert models == ["llama3.1:latest", "qwen2.5:7b"]
+    assert factory.list_models("openai") == []
+
+
+def test_an_unreachable_ollama_is_a_clear_error():
+    def refuse(url):
+        raise OSError("connection refused")
+
+    with pytest.raises(base.LLMError, match="Could not reach Ollama at http://ollama:11434"):
+        factory.list_models("ollama", "http://ollama:11434", opener=refuse)
 
 
 def test_a_missing_sdk_is_not_reported_as_configured(monkeypatch):
@@ -249,3 +282,57 @@ def test_openai_complete_reads_tool_calls_and_reasoning(monkeypatch):
     replayed = provider._messages("sys", [base.neutral_assistant(
         base.AssistantTurn("", tool_calls=[]))])
     assert replayed[1]["content"] == ""      # OpenAI rejects a null content here
+
+
+def _install_openai_capture(monkeypatch, captured: dict, *, status_error=None):
+    class Completions:
+        def create(self, **kwargs):
+            if status_error is not None:
+                raise status_error
+            captured.update(kwargs)
+            message = types.SimpleNamespace(
+                content='{"classifications":[]}', tool_calls=[])
+            choice = types.SimpleNamespace(message=message, finish_reason="stop")
+            return types.SimpleNamespace(choices=[choice])
+
+    class Chat:
+        def __init__(self):
+            self.completions = Completions()
+
+    class Client:
+        def __init__(self, api_key, base_url=None):
+            self.chat = Chat()
+
+    module = types.ModuleType("openai")
+    module.OpenAI = Client
+    module.APIStatusError = (type(status_error) if status_error is not None
+                             else RuntimeError)
+    module.APIConnectionError = RuntimeError
+    monkeypatch.setitem(sys.modules, "openai", module)
+
+
+def test_ollama_classification_omits_response_format(monkeypatch):
+    captured: dict = {}
+    _install_openai_capture(monkeypatch, captured)
+    from finance_tool.llm.openai_provider import OpenAIProvider
+
+    provider = OpenAIProvider("ollama", "llama3.1", base_url="http://x/v1",
+                              label="ollama")
+    provider.classify([{"description": "COLES", "amount": -10}], ["Groceries"])
+
+    assert "response_format" not in captured
+
+
+def test_ollama_tool_rejection_names_the_model(monkeypatch):
+    class StatusError(Exception):
+        status_code = 400
+        message = "registry.ollama.ai/library/llama3.1 does not support tools"
+
+    _install_openai_capture(monkeypatch, {}, status_error=StatusError())
+    from finance_tool.llm.openai_provider import OpenAIProvider
+
+    provider = OpenAIProvider("ollama", "llama3.1", base_url="http://x/v1",
+                              label="ollama")
+    with pytest.raises(base.LLMError, match="does not support tool calls in Ollama"):
+        provider.complete(system="sys", messages=[base.neutral_user("hi")],
+                          tools=[base.ToolSpec("x", "x", {})])

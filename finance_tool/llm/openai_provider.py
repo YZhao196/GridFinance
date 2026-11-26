@@ -25,7 +25,15 @@ class OpenAIProvider:
         self._client = openai.OpenAI(api_key=api_key or "not-needed",
                                      base_url=base_url or None)
         self._model = model
+        self._base_url = base_url or ""
         self.name = label
+
+    def _reach_error(self, exc: Exception) -> LLMError:
+        where = f" at {self._base_url}" if self._base_url else ""
+        if self.name == "ollama":
+            return LLMError(
+                f"Could not reach Ollama{where}: {exc}. Is Ollama running?")
+        return LLMError(f"Could not reach {self.name}{where}: {exc}")
 
     def _messages(self, system: str, messages: list[dict]) -> list[dict]:
         out: list[dict] = [{"role": "system", "content": system}]
@@ -67,9 +75,15 @@ class OpenAIProvider:
         try:
             response = self._client.chat.completions.create(**kwargs)
         except self._openai.APIStatusError as exc:
-            raise LLMError(f"{self.name} API error ({exc.status_code}): {exc.message}") from exc
+            detail = str(getattr(exc, "message", "") or exc)
+            if (self.name == "ollama" and exc.status_code == 400
+                    and "tool" in detail.lower()):
+                raise LLMError(
+                    f"{self._model} does not support tool calls in Ollama; choose a "
+                    "model that supports tools") from exc
+            raise LLMError(f"{self.name} API error ({exc.status_code}): {detail}") from exc
         except self._openai.APIConnectionError as exc:
-            raise LLMError(f"Could not reach {self.name}: {exc}") from exc
+            raise self._reach_error(exc) from exc
 
         choice = response.choices[0]
         message = choice.message
@@ -104,17 +118,24 @@ class OpenAIProvider:
             '{"classifications":[{"index":0,"category":"...","confidence":0.9,"reason":"..."}]}'
             "\n\nTransactions:\n" + "\n".join(lines)
         )
+        kwargs: dict = {
+            "model": self._model,
+            "max_tokens": 4096,
+            "messages": [{"role": "system", "content": CLASSIFY_SYSTEM},
+                         {"role": "user", "content": prompt}],
+        }
+        # Ollama's OpenAI compatibility does not accept `response_format` on every model,
+        # and the tolerant JSON parser already handles fenced or prose-wrapped output.
+        if self.name != "ollama":
+            kwargs["response_format"] = {"type": "json_object"}
         try:
-            response = self._client.chat.completions.create(
-                model=self._model, max_tokens=4096,
-                response_format={"type": "json_object"},
-                messages=[{"role": "system", "content": CLASSIFY_SYSTEM},
-                          {"role": "user", "content": prompt}],
-            )
+            response = self._client.chat.completions.create(**kwargs)
         except self._openai.APIStatusError as exc:
-            raise LLMError(f"{self.name} API error ({exc.status_code}): {exc.message}") from exc
+            detail = str(getattr(exc, "message", "") or exc)
+            raise LLMError(
+                f"{self.name} API error ({exc.status_code}): {detail}") from exc
         except self._openai.APIConnectionError as exc:
-            raise LLMError(f"Could not reach {self.name}: {exc}") from exc
+            raise self._reach_error(exc) from exc
 
         text = response.choices[0].message.content or "{}"
         return parse_classifications(json_object(text))

@@ -725,6 +725,25 @@ def test_ai_tile_builder_lists_custom_tiles():
     assert data.rows[0].reference == {"kind": "tile", "id": "ct_1"}
 
 
+def test_the_text_tile_returns_its_config_text():
+    store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
+
+    data = library.text_tile(_context(store), {"text": "**Rent** is due on the 1st."})
+
+    assert data.extra["text"] == "**Rent** is due on the 1st."
+    assert data.extra["editable"] is True
+    assert data.is_empty is False
+
+
+def test_an_empty_text_tile_is_a_considered_empty_state():
+    store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
+
+    data = library.text_tile(_context(store), {})
+
+    assert data.extra["text"] == ""
+    assert data.is_empty is False        # the tile stays, with its placeholder
+
+
 def test_the_audit_tile_shows_newest_first():
     store = Store(doc=StoreDocument(audit=[
         AuditEntry(id="au_1", at=datetime(2026, 10, 1, 9, 0), actor="ai",
