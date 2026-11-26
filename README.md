@@ -47,7 +47,7 @@ python -m pip install -e ".[all]"
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,149 tests in a few seconds.
+The suite is Qt-free and needs no display. It currently runs 1,156 tests in a few seconds.
 
 ## Where data lives
 

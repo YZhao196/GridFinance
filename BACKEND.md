@@ -17,7 +17,7 @@ Read alongside `design-doc.md`, which is the specification, and `FRONTEND.md`, w
 interaction spec. This document describes what was *built*: the same decisions, plus the
 parts the spec left open, plus the traps that cost time.
 
-**Sizes.** 16.3k lines of backend / 56 files; 12.6k lines of tests. **1,149 tests passing**,
+**Sizes.** 16.4k lines of backend / 56 files; 12.7k lines of tests. **1,156 tests passing**,
 1 skipped (a POSIX file-mode check that cannot run on Windows). No `ui/`.
 
 ---
@@ -81,9 +81,9 @@ finance_tool/
     scope.py       account and transfer scope applied before a hook runs
     templates.py   ratio, share_of, delta, cumulative, rolling_mean, scale, combine
     cache.py       memoisation keyed on store.version
-    library.py     the 55 hooks the catalogue and the bell call
+    library.py     the 54 hooks the catalogue and the bell call
   llm/              provider-neutral chat + classification; lazy SDK imports
-  assistant/        chat loop, 25 tools, finance context
+  assistant/        chat loop, 27 tools, finance context
   query.py          read-only SQL over the store
   tiles.py          run a saved custom-tile SELECT as WidgetData
   httpapi.py        local CDR-shaped read-only HTTP API, PIN-gated
@@ -1134,7 +1134,7 @@ implementation.** `config.account` and `config.include_transfers` are in the key
 other config, and `scoped_context` runs inside `HookCache.call`; two accounts are two cache
 entries and can never be served each other's figures.
 
-### 6.4 The 55 hooks
+### 6.4 The 54 hooks
 
 `hooks/library.py` holds one function per catalogue entry, plus `alerts` for the
 notification bell, registered by id via `@hook("id")`. `get_hook(id)` and `hook_ids()` are
@@ -1153,7 +1153,8 @@ set is deliberately smaller than the catalogue: a plan-only tile scoped to one a
 would show zero actual spend against an unchanged plan.
 
 `text_tile` returns the markdown a placed tile carries in its own `config.text`; it writes
-nothing, and the frontend saves the text with the canvas layout. `accounts_overview`,
+nothing, and the frontend saves the text with the canvas layout. `bills_calendar` groups the
+period's expense occurrences by effective due date — the plan, not bank spend. `accounts_overview`,
 `top_merchants`, `transactions_recent`, `import_history` and `rules_overview` turn AFM's
 pages into tiles without new storage. `spent` and `gained` use
 `scope.config_span` for a per-tile period, and `upcoming_expenses` lists the next N days of
@@ -1232,10 +1233,11 @@ If a change breaks one of these, the change is wrong.
     when it is not.
 29. **Every AI and MCP write is audited.** The entry names the actor, the action and its
     target, and the log is append-only, capped at 5,000 entries, and travels with the store.
-30. **The assistant changes words and adds plan items, never imported money.** Categories,
-    notes, rules, upcoming expenses, notepad tabs, summaries and the profile — never an
-    imported transaction, an account, a balance, a deletion, an import, a bulk
-    recategorisation, a setting or a secret.
+30. **The assistant changes words, adds plan items and settles one occurrence; it never
+    touches imported money.** Categories, notes, rules, upcoming expenses, one occurrence's
+    paid/due/skip state, notepad tabs, summaries and the profile — never an imported
+    transaction, an account, a balance, a deletion, an import, a bulk recategorisation, a
+    setting or a secret.
 31. **The assistant can read every table and every computed metric, but no secret.**
     (`tests/test_assistant.py` selects from every table; `read_tile` covers the hooks.)
 32. **A tile never counts an internal transfer as spending or income.** The dispatcher
@@ -1490,13 +1492,14 @@ load_history(store, limit=HISTORY_LIMIT) / clear(store)
 send(store, user_text, *, provider, today, now=None, save=False) -> dict
 ```
 
-Up to `MAX_TOOL_ROUNDS = 8` tool rounds, then a final answer with tools disabled. All 25
+Up to `MAX_TOOL_ROUNDS = 8` tool rounds, then a final answer with tools disabled. All 27
 tools are bound to GridFinance: `get_finance_context`, `search_transactions`,
 `get_spending_summary`, `list_uncategorised`, `list_review_items`, `list_categories`,
 `set_category`, `create_rule`, `add_note`, `write_summaries`, `read_profile`,
-`append_to_profile`, `list_recurring`, `upcoming_expenses`, `list_notes`, `read_note`,
-`create_note`, `append_to_note`, `add_expense`, `create_custom_tile`,
-`list_custom_tiles`, `run_custom_tile`, `list_audit`, `read_tile`, `query_sql`.
+`append_to_profile`, `list_recurring`, `upcoming_expenses`, `late_payments`,
+`settle_bill`, `list_notes`, `read_note`, `create_note`, `append_to_note`, `add_expense`,
+`create_custom_tile`, `list_custom_tiles`, `run_custom_tile`, `list_audit`, `read_tile`,
+`query_sql`.
 
 `read_tile` evaluates any hook by id, with a lens and anchor, and returns its `WidgetData`
 — that is how the model reads computed metrics (budget pace, projections, predictions)
@@ -1515,7 +1518,7 @@ merged, so a half-saved transcript cannot make every later turn fail.
 
 ### 10.8 `mcp_server.py`
 
-`create_server(store=None, *, today=None, data_dir=None)` and `main()` expose the same 25
+`create_server(store=None, *, today=None, data_dir=None)` and `main()` expose the same 27
 tools over stdio MCP, plus **`ask_finance_assistant(message, context="")`**, with
 `finance://context` and `finance://accounts` resources. The delegation tool calls
 `assistant.chat.send` with the configured provider and the same `ai_writes` gate; it is not
@@ -1615,6 +1618,7 @@ tool below refuses and says so.
 | Transaction category, transaction note | Yes (`set_category`, `add_note`) | Annotations, one row at a time, reversible, audited. |
 | Categorisation rules | Yes (`create_rule`) | Deterministic, and the retroactive rows are reported. |
 | Upcoming expenses (plan items) | Yes (`add_expense`) | One planned expense at a time. It is the plan's expectation, not a transaction or a balance; audited and undoable. |
+| One occurrence's state | Yes (`settle_bill`) | Marks it paid or unpaid, moves its due date, or skips/unskips it — one occurrence, never the series. A late-arriving payment can be settled this way; the change is audited and a revision is taken. |
 | Notepad tabs | Yes (`create_note`, `append_to_note`) | The user's own scratch space; the assistant may add and append, never delete or rename. |
 | The profile file | Append only (`append_to_profile`) | Durable facts the user asked it to remember. |
 | Markdown summaries | Yes (`write_summaries`) | Generated files; the database remains the source of truth. |

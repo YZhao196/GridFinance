@@ -12,7 +12,9 @@ from finance_tool.engine import categories as cats
 from finance_tool.engine import categorise as cat
 from finance_tool.engine import detect as det
 from finance_tool.engine import exports
+from finance_tool.engine import ledger as led
 from finance_tool.engine import periods as per
+from finance_tool.engine import recurrence as rec
 from finance_tool.engine import review
 from finance_tool.hooks import library as hooks
 from finance_tool.hooks.scope import scoped_context
@@ -25,7 +27,7 @@ from finance_tool.store.store import Store, StoreError, new_id
 
 WRITE_TOOLS = {"set_category", "create_rule", "add_note", "append_to_profile",
                "write_summaries", "create_note", "append_to_note", "add_expense",
-               "create_custom_tile"}
+               "create_custom_tile", "settle_bill"}
 MATCH_TYPES = {"contains", "equals", "regex", "merchant"}
 
 
@@ -196,6 +198,29 @@ TOOL_SPECS: list[ToolSpec] = [
              "Run one custom tile's query and return its tile data.",
              {"type": "object", "properties": {"tile_id": {"type": "string"}},
               "required": ["tile_id"], "additionalProperties": False}),
+    ToolSpec("late_payments",
+             "Overdue plan expenses, with candidate bank transactions that may have "
+             "settled each one. Use this before settling a bill.",
+             {"type": "object", "properties": {
+                 "days": {"type": "integer",
+                          "description": "How far back to look, default 30"},
+                 "limit": {"type": "integer"}},
+              "additionalProperties": False}),
+    ToolSpec("settle_bill",
+             "Record what happened to one occurrence of a plan item: mark it paid or "
+             "unpaid, move its due date, or skip/unskip it. One occurrence at a time.",
+             {"type": "object", "properties": {
+                 "item_id": {"type": "string"},
+                 "date": {"type": "string",
+                          "description": "The occurrence's ISO date"},
+                 "action": {"type": "string",
+                            "enum": ["paid", "unpaid", "reschedule", "skip", "unskip"]},
+                 "new_date": {"type": "string",
+                              "description": "New due date for reschedule"},
+                 "note": {"type": "string"},
+                 "transaction_id": {"type": "string",
+                                    "description": "The bank row that settled it, if any"}},
+              "required": ["item_id", "date"], "additionalProperties": False}),
     ToolSpec("list_audit",
              "Recent changes made by the user, the assistant or MCP, newest first.",
              {"type": "object", "properties": {"limit": {"type": "integer"}},
@@ -363,6 +388,83 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
                             detail=f"{title} ({amount:.2f})", now=moment)
             return _json({"ok": True, "item_id": item.id, "name": title,
                           "amount": amount})
+
+        if name == "late_payments":
+            days = max(1, min(int(args.get("days") or 30), 365))
+            limit = max(1, min(int(args.get("limit") or 20), 100))
+            overdue = led.overdue_bills(view, today, lookback_days=days)
+            items = []
+            for occurrence in overdue[:limit]:
+                candidates = []
+                for txn in view.transactions:
+                    if txn.date is None or txn.amount >= 0:
+                        continue
+                    if abs(abs(txn.amount) - occurrence.amount) > 0.05:
+                        continue
+                    if abs((txn.date - occurrence.due).days) > 14:
+                        continue
+                    candidates.append({
+                        "id": txn.id, "date": txn.date.isoformat(),
+                        "amount": txn.amount, "description": txn.description,
+                        "merchant": txn.merchant, "account": txn.account,
+                    })
+                    if len(candidates) >= 3:
+                        break
+                items.append({
+                    "item_id": occurrence.item_id,
+                    "name": occurrence.name,
+                    "occurrence_date": occurrence.date.isoformat(),
+                    "due": occurrence.due.isoformat(),
+                    "amount": occurrence.amount,
+                    "category": getattr(occurrence.definition, "category", ""),
+                    "candidates": candidates,
+                })
+            return _json({"total": len(overdue), "items": items})
+
+        if name == "settle_bill":
+            item = store.get("items", str(args.get("item_id") or ""))
+            if item is None:
+                return _json({"error": f"no plan item {args.get('item_id')!r}"})
+            if not led.is_leaf(store.doc.items, item):
+                return _json({"error": "that is a category node, not a plan item"})
+            occ = _date(args.get("date"))
+            if occ is None:
+                return _json({"error": "an occurrence date is required"})
+            if occ not in rec.occurrence_dates(item, occ, occ, include_cancelled=True):
+                return _json({"error": f"{occ.isoformat()} is not an occurrence of "
+                                       f"{item.name or item.id}"})
+            action = str(args.get("action") or "paid").strip().lower()
+            if action not in {"paid", "unpaid", "reschedule", "skip", "unskip"}:
+                return _json({"error": f"unknown action {action!r}"})
+            transaction_id = str(args.get("transaction_id") or "").strip()
+            if transaction_id and view.transaction(transaction_id) is None:
+                return _json({"error": f"no transaction {transaction_id!r}"})
+
+            if action == "paid":
+                store.mark_paid(item.id, occ, True)
+            elif action == "unpaid":
+                store.mark_paid(item.id, occ, False)
+            elif action == "reschedule":
+                new_date = _date(args.get("new_date"))
+                if new_date is None:
+                    return _json({"error": "new_date is required to reschedule"})
+                store.set_override(item.id, occ, "due", new_date)
+            elif action == "skip":
+                store.cancel_occurrence(item.id, occ)
+            else:
+                store.uncancel_occurrence(item.id, occ)
+            note = str(args.get("note") or "").strip()
+            if note:
+                store.set_override(item.id, occ, "note", note)
+            detail = f"{action} {occ.isoformat()}"
+            if transaction_id:
+                detail += f" · transaction {transaction_id}"
+            auditlog.record(store, actor, "settle_bill", target=item.id,
+                            detail=detail, now=moment)
+            return _json({"ok": True, "item_id": item.id,
+                          "date": occ.isoformat(), "action": action,
+                          "paid": occ in item.paid,
+                          "cancelled": occ in item.cancelled})
 
         if name == "append_to_note":
             note = next((item for item in store.doc.notes

@@ -725,6 +725,32 @@ def test_ai_tile_builder_lists_custom_tiles():
     assert data.rows[0].reference == {"kind": "tile", "id": "ct_1"}
 
 
+def test_the_bills_calendar_groups_bills_by_due_date():
+    store = Store(doc=StoreDocument(items=[
+        Item(id="d_rent", name="Rent", type=EXPENSE, amount=520.0,
+             start=date(2026, 10, 1), category="Housing",
+             recurrence={"rrule": "FREQ=MONTHLY;BYMONTHDAY=1"}),
+    ]), settings=Settings(), data_dir=None)
+
+    data = library.bills_calendar(_context(store), {})
+
+    assert data.value == 520.0
+    assert data.extra["count"] == 1
+    assert data.extra["days"][0]["date"] == "2026-10-01"
+    assert data.extra["days"][0]["bills"][0]["name"] == "Rent"
+    assert data.note == "1 bill"
+
+
+def test_an_empty_bills_calendar_is_a_considered_state():
+    store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
+
+    data = library.bills_calendar(_context(store), {})
+
+    assert data.value == 0.0
+    assert data.extra["days"] == []
+    assert data.note == "no bills this month"
+
+
 def test_the_text_tile_returns_its_config_text():
     store = Store(doc=StoreDocument(), settings=Settings(), data_dir=None)
 

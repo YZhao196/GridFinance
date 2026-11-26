@@ -91,24 +91,6 @@ def hero_pl(ctx: HookContext, config: dict) -> WidgetData | None:
     )
 
 
-@hook("period_summary")
-def period_summary_hook(ctx: HookContext, config: dict) -> WidgetData | None:
-    summary = _totals_summary(ctx)
-    if summary.plan.count == 0 and not summary.has_actual:
-        return None
-    return widget_data(
-        summary.net,
-        delta=summary.plan_delta.net,
-        note=summary.label,
-        income=summary.plan.income,
-        expenses=summary.plan.expenses,
-        actual_income=summary.actual.income,
-        actual_expenses=summary.actual.expenses,
-        actual_net=summary.actual_net,
-        lens=summary.lens,
-    )
-
-
 @hook("incoming_ledger")
 def incoming_ledger(ctx: HookContext, config: dict) -> WidgetData | None:
     """The period's income, with a row for each occurrence.
@@ -239,23 +221,39 @@ def cost_summary(ctx: HookContext, config: dict) -> WidgetData | None:
     )
 
 
-@hook("spending_calendar")
-def spending_calendar(ctx: HookContext, config: dict) -> WidgetData | None:
-    """Spend and due dates by day, for the borderless calendar."""
+@hook("bills_calendar")
+def bills_calendar(ctx: HookContext, config: dict) -> WidgetData:
+    """Bills due by day: the month's calendar, with no spending heatmap."""
     window = _calendar_span(ctx, config)
-    days = dict(an.daily_spend(ctx.store, window))
-    if not any(days.values()):
-        return None
-    due: dict[date, float] = {}
-    for occ in led.ledger_rows(ctx.store, window, kind="expense"):
-        due[occ.date] = due.get(occ.date, 0.0) + occ.amount
+    by_day: dict[date, list] = {}
+    for occurrence in led.ledger_rows(ctx.store, window, kind="expense"):
+        by_day.setdefault(occurrence.due, []).append(occurrence)
+    days = []
+    for when in sorted(by_day):
+        bills = by_day[when]
+        days.append({
+            "date": when.isoformat(),
+            "total": sum(bill.amount for bill in bills),
+            "bills": [{
+                "name": bill.name,
+                "amount": bill.amount,
+                "paid": bill.paid,
+                "item_id": bill.item_id,
+                "occurrence": bill.date.isoformat(),
+                "category": getattr(bill.definition, "category", ""),
+            } for bill in bills],
+        })
+    count = sum(len(day["bills"]) for day in days)
     return widget_data(
-        sum(days.values()),
-        days={when: value for when, value in days.items()},
-        due=due,
+        sum(day["total"] for day in days),
+        sign=-1,
+        days=days,
+        count=count,
+        peak=max((day["total"] for day in days), default=0.0),
         month=(window[0].year, window[0].month),
         span=window,
-        peak=max(days.values()) if days else 0.0,
+        note=("1 bill" if count == 1 else f"{count} bills")
+        if count else "no bills this month",
     )
 
 

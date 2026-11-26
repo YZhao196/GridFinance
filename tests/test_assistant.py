@@ -9,8 +9,10 @@ from finance_tool.assistant import chat
 from finance_tool.assistant.tools import TOOL_SPECS, execute_tool
 from finance_tool.llm.base import AssistantTurn, ToolCall
 from finance_tool.store.entities import (
+    EXPENSE,
     Account,
     ChatMessage,
+    Item,
     Settings,
     StoreDocument,
     Transaction,
@@ -267,16 +269,101 @@ def test_clear_removes_the_transcript(tmp_path):
     store.close()
 
 
-def test_the_tool_catalogue_has_twenty_five_tools():
+def test_the_tool_catalogue_has_twenty_seven_tools():
     names = {spec.name for spec in TOOL_SPECS}
-    assert len(TOOL_SPECS) == 25
+    assert len(TOOL_SPECS) == 27
     assert names >= {
         "get_finance_context", "search_transactions", "set_category",
         "create_rule", "query_sql", "write_summaries", "list_notes", "read_note",
         "create_note", "append_to_note", "add_expense", "create_custom_tile",
-        "list_custom_tiles", "run_custom_tile", "list_audit", "read_tile"}
+        "list_custom_tiles", "run_custom_tile", "late_payments", "settle_bill",
+        "list_audit", "read_tile"}
     # Delegation is an MCP/API entry point, never a tool the finance model can call.
     assert "ask_finance_assistant" not in names
+
+
+def _bill_store(tmp_path, **settings):
+    store = Store(data_dir=tmp_path, doc=StoreDocument(
+        accounts=[Account(id="a_1", name="Everyday", kind="transaction",
+                          balance=100.0, currency="AUD")],
+        items=[Item(id="d_rent", name="Rent", type=EXPENSE, amount=520.0,
+                    start=date(2026, 10, 1), category="Housing",
+                    recurrence={"rrule": "FREQ=MONTHLY;BYMONTHDAY=1"})],
+        transactions=[
+            Transaction(id="t_rent", date=date(2026, 10, 3), amount=-520.0,
+                        description="RENT PAYMENT", merchant="Rent", account="a_1"),
+        ],
+    ), settings=Settings(**settings))
+    return store
+
+
+def test_late_payments_finds_overdue_bills_and_candidates(tmp_path):
+    store = _bill_store(tmp_path)
+
+    payload = json.loads(execute_tool(store, "late_payments", {"days": 60},
+                                      today=TODAY))
+
+    assert payload["total"] >= 1
+    rent = payload["items"][0]
+    assert rent["item_id"] == "d_rent"
+    assert rent["candidates"][0]["id"] == "t_rent"
+    store.close()
+
+
+def test_settle_bill_marks_the_occurrence_paid_and_audits_it(tmp_path):
+    store = _bill_store(tmp_path)
+
+    payload = json.loads(execute_tool(store, "settle_bill", {
+        "item_id": "d_rent", "date": "2026-10-01", "action": "paid",
+        "transaction_id": "t_rent", "note": "landed late",
+    }, today=TODAY, now=NOW))
+
+    item = store.view().item("d_rent")
+    assert payload["ok"] is True and payload["paid"] is True
+    assert date(2026, 10, 1) in item.paid
+    assert item.overrides[date(2026, 10, 1)]["note"] == "landed late"
+    assert store.doc.audit[-1].action == "settle_bill"
+    store.close()
+
+
+def test_settle_bill_can_reschedule_or_skip(tmp_path):
+    store = _bill_store(tmp_path)
+
+    execute_tool(store, "settle_bill", {
+        "item_id": "d_rent", "date": "2026-10-01", "action": "reschedule",
+        "new_date": "2026-10-05",
+    }, today=TODAY, now=NOW)
+    execute_tool(store, "settle_bill", {
+        "item_id": "d_rent", "date": "2026-11-01", "action": "skip",
+    }, today=TODAY, now=NOW)
+
+    item = store.view().item("d_rent")
+    assert item.overrides[date(2026, 10, 1)]["due"] == date(2026, 10, 5)
+    assert date(2026, 11, 1) in item.cancelled
+    store.close()
+
+
+def test_settle_bill_respects_the_write_switch(tmp_path):
+    store = _bill_store(tmp_path, ai_writes=False)
+
+    payload = json.loads(execute_tool(store, "settle_bill", {
+        "item_id": "d_rent", "date": "2026-10-01", "action": "paid",
+    }, today=TODAY))
+
+    assert "error" in payload
+    assert store.view().item("d_rent").paid == []
+    store.close()
+
+
+def test_settle_bill_refuses_a_date_that_is_not_an_occurrence(tmp_path):
+    store = _bill_store(tmp_path)
+
+    payload = json.loads(execute_tool(store, "settle_bill", {
+        "item_id": "d_rent", "date": "2026-10-02", "action": "paid",
+    }, today=TODAY))
+
+    assert "error" in payload
+    store.close()
 
 
 def test_a_custom_tile_is_validated_saved_and_audited(tmp_path):

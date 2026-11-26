@@ -199,6 +199,19 @@ def create_server(store: Store | None = None, *, today: date | None = None,
         return run("run_custom_tile", tile_id=tile_id)
 
     @server.tool()
+    def late_payments(days: int = 30, limit: int = 20) -> str:
+        """Overdue plan expenses and candidate transactions that may have settled them."""
+        return run("late_payments", days=days, limit=limit)
+
+    @server.tool()
+    def settle_bill(item_id: str, date: str, action: str = "paid",
+                    new_date: str | None = None, note: str | None = None,
+                    transaction_id: str | None = None) -> str:
+        """Mark one occurrence paid/unpaid, reschedule it, or skip/unskip it."""
+        return run("settle_bill", item_id=item_id, date=date, action=action,
+                   new_date=new_date, note=note, transaction_id=transaction_id)
+
+    @server.tool()
     def list_audit(limit: int = 50) -> str:
         """Recent changes by the user, the assistant or MCP, newest first."""
         return run("list_audit", limit=limit)

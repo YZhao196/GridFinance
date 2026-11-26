@@ -30,7 +30,7 @@ ALL = "total"
 # selector (§4.6); a plan-only tile scoped to one account would silently report zero actual
 # spend and no plan, which is a lie about the plan rather than a view of the bank.
 ACCOUNT_SCOPED = frozenset({
-    "hero_pl", "period_summary", "weekly_pl", "spending_calendar",
+    "hero_pl", "weekly_pl",
     "uncategorised_review", "pending_categorisation", "untracked_charges",
     "net_worth", "budget_pace", "metric_strip", "record_months", "pl_trend",
     "category_donut", "month_table", "budget_vs_actual", "liquid_forecast",
