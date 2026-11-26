@@ -725,6 +725,15 @@ def test_ai_tile_builder_lists_custom_tiles():
     assert data.rows[0].reference == {"kind": "tile", "id": "ct_1"}
 
 
+def test_the_merged_hooks_have_one_survivor_each():
+    assert library.get_hook("goal_projection") is None
+    assert library.get_hook("savings_goals") is not None
+    assert library.get_hook("owed_to_you") is None
+    assert library.get_hook("people_roster") is not None
+    assert library.get_hook("cost_per_use") is None
+    assert library.get_hook("consumables") is not None
+
+
 def test_the_bills_calendar_groups_bills_by_due_date():
     store = Store(doc=StoreDocument(items=[
         Item(id="d_rent", name="Rent", type=EXPENSE, amount=520.0,

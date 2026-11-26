@@ -17,7 +17,7 @@ Read alongside `design-doc.md`, which is the specification, and `FRONTEND.md`, w
 interaction spec. This document describes what was *built*: the same decisions, plus the
 parts the spec left open, plus the traps that cost time.
 
-**Sizes.** 16.4k lines of backend / 56 files; 12.7k lines of tests. **1,156 tests passing**,
+**Sizes.** 16.4k lines of backend / 56 files; 12.7k lines of tests. **1,157 tests passing**,
 1 skipped (a POSIX file-mode check that cannot run on Windows). No `ui/`.
 
 ---
@@ -81,7 +81,7 @@ finance_tool/
     scope.py       account and transfer scope applied before a hook runs
     templates.py   ratio, share_of, delta, cumulative, rolling_mean, scale, combine
     cache.py       memoisation keyed on store.version
-    library.py     the 54 hooks the catalogue and the bell call
+    library.py     the 51 hooks the catalogue and the bell call
   llm/              provider-neutral chat + classification; lazy SDK imports
   assistant/        chat loop, 27 tools, finance context
   query.py          read-only SQL over the store
@@ -1134,7 +1134,7 @@ implementation.** `config.account` and `config.include_transfers` are in the key
 other config, and `scoped_context` runs inside `HookCache.call`; two accounts are two cache
 entries and can never be served each other's figures.
 
-### 6.4 The 54 hooks
+### 6.4 The 51 hooks
 
 `hooks/library.py` holds one function per catalogue entry, plus `alerts` for the
 notification bell, registered by id via `@hook("id")`. `get_hook(id)` and `hook_ids()` are
@@ -1154,7 +1154,9 @@ would show zero actual spend against an unchanged plan.
 
 `text_tile` returns the markdown a placed tile carries in its own `config.text`; it writes
 nothing, and the frontend saves the text with the canvas layout. `bills_calendar` groups the
-period's expense occurrences by effective due date — the plan, not bank spend. `accounts_overview`,
+period's expense occurrences by effective due date — the plan, not bank spend. Three hooks
+were folded into their larger siblings: `goal_projection` into `savings_goals`,
+`owed_to_you` into `people_roster`, and `cost_per_use` into `consumables`. `accounts_overview`,
 `top_merchants`, `transactions_recent`, `import_history` and `rules_overview` turn AFM's
 pages into tiles without new storage. `spent` and `gained` use
 `scope.config_span` for a per-tile period, and `upcoming_expenses` lists the next N days of

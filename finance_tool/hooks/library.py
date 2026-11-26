@@ -417,61 +417,28 @@ def people_roster(ctx: HookContext, config: dict) -> WidgetData | None:
     )
 
 
-@hook("owed_to_you")
-def owed_to_you(ctx: HookContext, config: dict) -> WidgetData | None:
-    summary = shr.owed_summary(ctx.store, shr.default_span(ctx.store, ctx.today))
-    if summary.is_empty:
-        return None
-    return widget_data(
-        summary.total,
-        rows=[Row(label=balance.person.name, value=balance.outstanding,
-                  reference={"kind": "person", "id": balance.person.id})
-              for balance in summary.people],
-        note=f"{summary.count} people",
-    )
-
-
 @hook("consumables")
 def consumables(ctx: HookContext, config: dict) -> WidgetData | None:
     items = list(ctx.store.tracker)
     if not items:
         return None
     costs = trk.tracker_costs(items, ctx.today)
+    annual = trk.tracker_annualised_spend(items, ctx.today)
+    rows = []
+    for cost in costs:
+        detail = (f"{cost.quantity:g} uses · {cost.per_use:,.2f} each"
+                  if cost.quantity else f"{cost.per_use:,.2f} each")
+        if cost.per_year:
+            detail += f" · {cost.per_year:,.0f}/year"
+        rows.append(Row(label=cost.name, value=-cost.total, detail=detail,
+                        reference={"kind": "consumable", "id": cost.item_id,
+                                   "per_use": cost.per_use, "per_day": cost.per_day,
+                                   "per_year": cost.per_year,
+                                   "purchased_on": cost.purchased_on}))
     return widget_data(
         trk.tracker_total_spend(items),
-        rows=[
-            Row(label=cost.name, value=-cost.total,
-                detail=(f"{cost.quantity:g} uses · {cost.per_use:,.2f} each"
-                        if cost.quantity else f"{cost.per_use:,.2f} each"),
-                reference={"kind": "consumable", "id": cost.item_id,
-                           "per_use": cost.per_use, "per_day": cost.per_day,
-                           "per_year": cost.per_year, "purchased_on": cost.purchased_on})
-            for cost in costs
-        ],
-        note=f"{len(items)} tracked",
-    )
-
-
-@hook("cost_per_use")
-def cost_per_use(ctx: HookContext, config: dict) -> WidgetData | None:
-    items = list(ctx.store.tracker)
-    if not items:
-        return None
-    costs = trk.tracker_costs(items, ctx.today)
-    annual = trk.tracker_annualised_spend(items, ctx.today)
-    return widget_data(
-        annual,
-        rows=[
-            Row(label=cost.name,
-                value=cost.per_use,
-                detail=(f"{cost.per_day:,.2f}/day · {cost.per_year:,.0f}/year"
-                        if cost.per_day else "bought today"),
-                reference={"kind": "consumable", "id": cost.item_id,
-                           "per_use": cost.per_use, "per_day": cost.per_day,
-                           "per_year": cost.per_year})
-            for cost in costs
-        ],
-        note="per year, at the pace so far",
+        rows=rows,
+        note=f"{len(items)} tracked · {annual:,.0f}/year",
         per_year=annual,
     )
 
@@ -737,26 +704,6 @@ def plan_vs_actual(ctx: HookContext, config: dict) -> WidgetData | None:
         settled=summary.settled, occurrences=summary.occurrences,
         settled_ratio=summary.settled_ratio,
         note=ctx.label,
-    )
-
-
-@hook("goal_projection")
-def goal_projection(ctx: HookContext, config: dict) -> WidgetData | None:
-    projections = gl.goal_projections(ctx.store, ctx.today)
-    if not projections:
-        return None
-    return widget_data(
-        sum(projection.saved for projection in projections),
-        rows=[
-            Row(label=p.name, value=p.saved, detail=_goal_detail(p),
-                reference={"kind": "goal", "id": p.goal_id, "target": p.target,
-                           "monthly": p.monthly, "months": p.months, "eta": p.eta,
-                           "progress": p.progress, "remaining": p.remaining,
-                           "on_track": p.on_track})
-            for p in projections
-        ],
-        projections=len(projections),
-        note=f"{sum(1 for p in projections if p.on_track)} on track",
     )
 
 

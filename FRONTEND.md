@@ -6,7 +6,7 @@ model, every surface, the component inventory, the build order and the acceptanc
 
 It is not a description of code that exists. It is what a new frontend must do, derived from
 three sources that do exist: `design-doc.md` (the product spec), `BACKEND.md` (the contract a
-frontend reads), and `hooks/library.py` (the 54 hook ids this frontend binds to).
+frontend reads), and `hooks/library.py` (the 51 hook ids this frontend binds to).
 
 Read with `BACKEND.md` open. Where this document names a figure, the engine computes it —
 the frontend renders, it does not calculate. That is §1's law and the reason the numbers on
@@ -323,8 +323,8 @@ user-editable; the merge candidates in §6.6 do not change them until a merge is
 | **Budgets** | Budget pace · Budget vs actual · Budget report |
 | **Spending** | Daily spend · Category donut · Spending composition · Spend by tag · Spent · Top merchants |
 | **Insights** | Metric strip · Record months · P&L trend |
-| **Savings & net worth** | Savings goals · Goal projection · Cumulative savings · Savings record · Net worth · Liquid-balance forecast · Accounts |
-| **People & shared** | People roster · Owed to you · Consumables · Cost-per-use |
+| **Savings & net worth** | Goals · Cumulative savings · Savings record · Net worth · Liquid-balance forecast · Accounts |
+| **People & shared** | People · Consumables |
 | **Review** | Uncategorised review · Pending categorisation · Categorisation rules |
 | **Assistant** | AI chat · Insight digest · Anomaly watch · Goal coach · Renewal advisor · Ask this canvas · Tile builder |
 | **Notes & system** | Notepad · Text · Import history · Audit log |
@@ -430,7 +430,7 @@ from a spreadsheet of the same rows is a bug in the reader's head.
 
 ## 6. The catalogue
 
-53 widgets. Each has one `@hook("id")` for its data; the chat, notepad and text tiles also
+50 widgets. Each has one `@hook("id")` for its data; the chat, notepad and text tiles also
 accept input, and custom tiles run their own saved query. **Bands are composition, not
 scaling** — a widget listed at Compact and Wide refers to two layouts.
 
@@ -448,7 +448,7 @@ Floors below are the smallest span at which the widget still says something true
 | **Weekly P&L** | `weekly_pl` | S / W | 4×3 | Paired in/out bars, one pair per week of the period, from `extra.series` and `extra.weeks`. **Hovering a bar shows that week's dates and both figures** in a tooltip on `BG_INVERSE`. Clicking a bar retargets the header's period to that week. |
 | **Due soon / overdue** | `due_soon` | C / S | 3×3 | Amber count of what is due within 7 days, and a red token for what is already overdue. **Colour and word always together** — `3 due soon`, never a bare coloured dot. Below, two figures: `Overdue $3.5k` and `Due soon $98`. Clicking opens the filtered ledger of exactly those rows. |
 | **Upcoming expenses** | `upcoming_expenses` | S / W / T / F | 6×4 | The next N days (default 30, configurable) of plan expenses as a list: due date, name and amount, in date order. The figure is the total. Clicking a row opens the occurrence. Empty reads `nothing due in the next 30 days`. |
-| **Savings goals** | `savings_goals` | S / W / T | 4×3 | One bar per goal: name, `saved of target`, projection. At Tall, up to four goals then `+N more`. **Each bar is a row**: clicking opens that goal's projection popout. |
+| **Goals** | `savings_goals` | S / W / T | 4×3 | One bar per goal at Standard: name, `saved of target`, projection. Tall switches to rows: saved, target, projected completion and monthly contribution. The figure is total saved; each row opens the goal's projection. |
 | **Cost summary** | `cost_summary` | S / W | 4×3 | `monthly` figure, then `Count` / `Yearly` / `Owed` in a footer strip. Clicking `Count` opens the subscription list; `Owed` opens the people roster filtered to debtors. |
 | **Bills calendar** | `bills_calendar` | W / T / F | 8×4 | **Borderless.** Seven columns of weekdays, one cell per day, showing the plan's bills due that day from `extra.days`: name, amount and paid state, with `extra.peak` scaling the marker. Hovering a day lists its bills; clicking one opens the occurrence, and clicking empty space opens that day in the ledger. No spending heatmap; this is the plan, not the bank. Empty reads `No bills this month`. |
 | **Subscription list** | `subscription_list` | T / F | 6×4 | Data grid of recurring costs: name, monthly equivalent, next due. Rows show unpaid shares as `waiting on Sam`, and offer a **mark-paid** action in the row. Activating a row opens the item. |
@@ -457,10 +457,8 @@ Floors below are the smallest span at which the widget still says something true
 | **Pending categorisation** | `pending_categorisation` | S / W / T | 4×3 | The classifier's queue: payments it could not settle on its own. `value` is the count; rows name the merchant, the amount, and what the AI thought (its suggested category and confidence) or why it could not guess (`AI is unsure`, `no AI key`, `AI error`). Activating a row opens that review item; the footer opens the **Pending** page. **Distinct from Uncategorised review**: that tile is about rows with no category and rule suggestions, this one is the assistant's open questions. |
 | **Renewal timeline** | `renewal_timeline` | W / F | 8×4 | A dot-plot of the next 60 days, one dot per renewal, dot size by amount. `extra.total` heads it. Hovering a dot names the renewal and its date; clicking opens the occurrence. **Leaves only** — a category node holding children is not a renewal. |
 | **Untracked charges** | `untracked_charges` | S / W | 4×3 | Recurring charges the ledger does not know about, monthly and yearly estimates. Each row offers **Track this** — one click creates the item. Until then nothing is written. |
-| **People roster** | `people_roster` | T / F | 6×4 | One row per person: outstanding, direction (`owes you` / `you owe`), settled-up state. Rows carry a **settle up** action. Activating opens that person's popout. |
-| **Owed to you** | `owed_to_you` | C / S | 3×3 | The rollup figure plus the top two or three people. Clicking opens the roster. |
-| **Consumables** | `consumables` | T / F | 6×4 | Data grid of shared one-off and recurring purchases: name, quantity, total. Activating a row opens the consumable. |
-| **Cost-per-use** | `cost_per_use` | S / W | 4×3 | Cost per use / per day / per year, each with its own label. Sorted by cost per use, descending — the expensive-per-use thing is the one to notice. |
+| **People** | `people_roster` | C / S / T / F | 3×3 | Compact shows the rollup and the top two or three people; Standard and Tall list every person with outstanding, direction (`owes you` / `you owe`) and settled state. Rows carry a **settle up** action and open the person. |
+| **Consumables** | `consumables` | S / W / T / F | 4×3 | Compact and Wide show the annualised cost at the pace so far; Tall and Full show a grid of name, quantity, total, and cost per use, day and year. Activating a row opens the consumable. |
 | **Predicted income** | `predicted_income` | S / W / T | 4×3 | Next month's expected income as the figure, with the sources listed under it at Tall. Each source row opens the item that produces it. |
 | **Net worth** | `net_worth` | C / S / W | 3×3 | Value, delta since the last reading, mini series. Where a snapshot is missing, the series simply starts later — no interpolation, no zero-filling. Accounts in another currency are **flagged in `extra.foreign`, never summed in**. |
 | **Accounts** | `accounts_overview` | T / F | 6×4 | One row per account: name, masked number, balance, balance-as-of and transaction count; the figure is net worth. Foreign-currency accounts are listed and flagged, never summed. Clicking opens the account popout. |
@@ -479,7 +477,6 @@ Floors below are the smallest span at which the widget still says something true
 | **Liquid-balance forecast** | `liquid_forecast` | F | 12×4 | A six-month projection band from `extra.series`, with opening, low, high and a σ band. **The first negative month is marked and labelled** — that is the whole point of the widget. `extra.first_negative` names it. |
 | **Spending composition** | `spending_composition` | W / F | 8×4 | A stacked bar over the period, using the `SERIES` categorical ramp. Legend below, in the same order as the stack. Clicking a segment opens that category. |
 | **Plan vs actual** | `plan_vs_actual` | S / W | 4×3 | Recurring plan against reconciled actual. Standard shows `Plan in` / `Plan out` / `Plan net`; Wide adds `Actual in` / `Actual out` / `Settled N of M`. Clicking a figure opens the ledger it came from. |
-| **Goal projection** | `goal_projection` | S / W / T | 4×4 | One row per goal: saved, target, projected completion. **Expandable** — activating a row opens its month-by-month projection. |
 | **Cumulative savings** | `cumulative_savings` | S / W / F | 4×3 | An area chart of running savings across the period, from `extra.series`. |
 | **Savings record** | `savings_record` | W / F | 8×3 | Total saved, average, best month, months tracked. |
 | **Spend by tag** | `spend_by_tag` | S / W | 4×3 | A tag breakdown, `SERIES` ramp, largest first. Clicking a tag opens every transaction carrying it. |
@@ -546,7 +543,7 @@ One surface per kind, and the frontend must not invent a second path to any of t
 
 ### 6.6 The tile index
 
-All 53 tiles, in menu order within each home. The Period summary/Net merge is applied. `●` marks a
+All 50 tiles, in menu order within each home. The P&L, Goals, People and Consumables merges are applied. `●` marks a
 same-data merge candidate, `○` an arguable one; they are recorded so the decision can be
 made later without re-reading the catalogue.
 
@@ -560,7 +557,7 @@ made later without re-reading the catalogue.
 | Weekly P&L | `weekly_pl` | Cash flow | Glance | ○ → P&L trend |
 | Due soon / overdue | `due_soon` | Bills & subscriptions | Glance | |
 | Upcoming expenses | `upcoming_expenses` | Bills & subscriptions | Glance | |
-| Savings goals | `savings_goals` | Savings & net worth | Glance | ● → Goal projection |
+| Goals | `savings_goals` | Savings & net worth | Glance | |
 | Cost summary | `cost_summary` | Bills & subscriptions | Glance | ● → Subscription list |
 | Bills calendar | `bills_calendar` | Bills & subscriptions | Glance | |
 | Subscription list | `subscription_list` | Bills & subscriptions | Glance | |
@@ -569,10 +566,8 @@ made later without re-reading the catalogue.
 | Pending categorisation | `pending_categorisation` | Review | Glance | |
 | Renewal timeline | `renewal_timeline` | Bills & subscriptions | Glance | |
 | Untracked charges | `untracked_charges` | Bills & subscriptions | Glance | |
-| People roster | `people_roster` | People & shared | Glance | |
-| Owed to you | `owed_to_you` | People & shared | Glance | ● → People roster |
+| People | `people_roster` | People & shared | Glance | |
 | Consumables | `consumables` | People & shared | Glance | |
-| Cost-per-use | `cost_per_use` | People & shared | Glance | ● → Consumables |
 | Predicted income | `predicted_income` | Cash flow | Glance | |
 | Net worth | `net_worth` | Savings & net worth | Glance | |
 | Accounts | `accounts_overview` | Savings & net worth | Glance | |
@@ -586,7 +581,6 @@ made later without re-reading the catalogue.
 | Liquid-balance forecast | `liquid_forecast` | Savings & net worth | Depth | |
 | Spending composition | `spending_composition` | Spending | Depth | ● → Composition |
 | Plan vs actual | `plan_vs_actual` | Cash flow | Depth | ○ → Month table |
-| Goal projection | `goal_projection` | Savings & net worth | Depth | ● merge target |
 | Cumulative savings | `cumulative_savings` | Savings & net worth | Depth | |
 | Savings record | `savings_record` | Savings & net worth | Depth | |
 | Spend by tag | `spend_by_tag` | Spending | Depth | |
@@ -993,12 +987,12 @@ calls it.
 |---|---|---|
 | **0 — Shell** | App entry, theme module, store load, nav rail, header, empty canvas, palette skeleton. | The app opens an existing store, shows canvases and the header, and `tests/test_layering.py` still proves no Qt below `ui/`. |
 | **1 — Grid and tiles** | 12/6 grid, dot grid, tile cards, bands, drag/resize, edit mode, tile menu, hook cache. | Every catalogue hook renders at its floor; a resize snaps back below it; a restart restores the layout exactly. |
-| **2 — Core tiles** | Glance and Depth catalogues, data grids, empty/No data states, account and period selectors. | All 53 tiles exist; transfers are absent; account/period scoping matches the hooks; a `rows=[]` note renders, never a blank frame. |
+| **2 — Core tiles** | Glance and Depth catalogues, data grids, empty/No data states, account and period selectors. | All 50 tiles exist; transfers are absent; account/period scoping matches the hooks; a `rows=[]` note renders, never a blank frame. |
 | **3 — Editors and chrome** | Reference popouts, inline grid editing, command palette/search, notifications, keyboard map. | Every `reference` kind opens one surface; every mouse action has a keyboard path; focus is always visible. |
 | **4 — Review and settings** | Pending page, Settings sections, Import/inbox, transfers. | A review can be assigned, skipped and made into a rule; an import reports read/skipped/duplicates; a transfer can be found and filed; settings apply immediately and secrets never echo. |
 | **5 — AI** | Chat popout, six AI tiles, custom tiles and Tile builder, canvas context. | Chat renders markdown and Thinking; no canvas render calls a provider; a custom tile can be created, run, and survives restart; write-gated actions refuse with the reason. |
 | **6 — Records and integration** | Import history, rules, audit, SQL console, exports/profile, API/MCP/PIN cards, migration. | SQL is read-only and refuses writes; export writes FY files; PIN sets/removes; a dry run reports problems; a real migration verifies counts and totals. |
-| **7 — Hardening** | Accessibility pass, empty/error audit, packaging, performance. | AA on every token pairing; no string without sentence case; 53 tiles render in under the agreed budget; the built app starts from a clean data folder. |
+| **7 — Hardening** | Accessibility pass, empty/error audit, packaging, performance. | AA on every token pairing; no string without sentence case; 50 tiles render in under the agreed budget; the built app starts from a clean data folder. |
 
 **Performance budget** (reference machine, 20,000 transactions): cold start under 2s; canvas
 switch under 100ms with warm hooks; a hook recompute that changes one tile under 50ms;
@@ -1029,7 +1023,7 @@ Run against a copy of a real store before calling the build done.
 ## Appendix H — Definition of done
 
 - [ ] No module below `ui/` imports Qt; the layering test still passes.
-- [ ] All 53 built-in tiles render at floor and at Wide, with a considered empty state.
+- [ ] All 50 built-in tiles render at floor and at Wide, with a considered empty state.
 - [ ] Every interactive element has a focus ring, a keyboard path and a 32px target.
 - [ ] No colour-only status; no uppercase label; no exclamation mark; no emoji.
 - [ ] Transfers are absent from spending and income; account and period scope match the hooks.
@@ -1115,22 +1109,20 @@ in presentation or band. Related-but-different views are not counted: Uncategori
 and Pending categorisation answer different questions; Import history and Audit log record
 different things; Daily spend and Bills calendar read the bank and the plan respectively.
 
-The Period summary/Net merge into Hero P&L is already applied. Nine groups remain, and
-**11 of the 53 tiles are redundant** within them (53 → 42 if all are merged):
+The Period summary/Net, Goals, People and Consumables merges are already applied. Six
+groups remain, and **8 of the 50 tiles are redundant** within them (50 → 42 if all are
+merged). These are deliberately left for now:
 
 | Group | Tiles today | One tile would be | Removed |
 |---|---|---|---|
-| Goals | Savings goals · Goal projection | Goals — Compact bars, Tall rows | 1 |
 | Subscriptions | Cost summary · Subscription list | Subscriptions — Compact total, Tall/Full rows | 1 |
-| People | Owed to you · People roster | People — Compact rollup, Tall rows | 1 |
-| Consumables | Cost-per-use · Consumables | Consumables — Compact rates, Tall rows | 1 |
 | Budgets | Budget pace · Budget vs actual · Budget report | Budget — Standard pace, Full bars/report | 2 |
 | Composition | Category donut · Spending composition | Composition — Standard donut, Wide/Full stack | 1 |
 | Accounts | Net worth · Accounts | Net worth — Compact/Standard figure, Tall/Full rows | 1 |
 | Upcoming | Due soon / overdue · Upcoming expenses · Renewal timeline | Upcoming — Compact counts, Tall list, Wide timeline | 2 |
 | Notes | Notepad · Text | Notes — tabs, with a text tile becoming a tab | 1 |
 
-**Five optional merges** would remove six more tiles (42 → 36), but each trades a distinct
+**Six optional merges** would remove six more tiles (42 → 36), but each trades a distinct
 verb for a mode, so they are not counted as redundant:
 
 | Optional | Tiles | Becomes |
@@ -1142,4 +1134,4 @@ verb for a mode, so they are not counted as redundant:
 | AI on data | Renewal advisor · Upcoming | An *Advise* action on the Upcoming tile |
 | Scoped chat | Ask this canvas · AI chat | A canvas-context mode of chat |
 
-Nothing here is applied beyond the Period summary merge; the build ships all 53 tiles.
+Nothing beyond the four applied merges is merged; the build ships all 50 tiles.
