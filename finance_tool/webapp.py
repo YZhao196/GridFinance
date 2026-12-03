@@ -1,0 +1,1326 @@
+"""The local web app: a JSON API over the store, and the built frontend (FRONTEND.md).
+
+One process, one store, one writer. SQLite connections are thread-bound, so every request
+is handed to a single worker thread that owns the store; the HTTP threads only wait for
+the answer. Loopback only, because this surface can write.
+
+The frontend renders what the hooks return. Nothing here computes a figure: it shapes the
+store's own functions as JSON.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import types
+import typing
+import json
+import mimetypes
+import re
+import sys
+import threading
+import time
+import webbrowser
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import fields, is_dataclass, replace
+from datetime import date, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from finance_tool import paths
+from finance_tool import query as sqlquery
+from finance_tool import tiles as customtiles
+from finance_tool.assistant import chat
+from finance_tool.assistant.tools import TOOL_SPECS, WRITE_TOOLS, execute_tool
+from finance_tool.engine import audit as auditlog
+from finance_tool.engine import categories as cats
+from finance_tool.engine import categorise as cat
+from finance_tool.engine import classify, exports, intake, search, shared, sync, transfers
+from finance_tool.engine import periods as per
+from finance_tool.engine import review
+from finance_tool.hooks import library as hooks
+from finance_tool.hooks import views as hookviews
+from finance_tool.hooks.cache import HookCache
+from finance_tool.hooks.scope import ACCOUNT_SCOPED
+from finance_tool.hooks.types import HookContext, WidgetData
+from finance_tool.httpapi import hash_pin
+from finance_tool.llm import factory
+from finance_tool.llm.base import LLMError
+from finance_tool.store import codec
+from finance_tool.store import db as dbm
+from finance_tool.store.entities import EXPENSE, Canvas, CustomTile, Item, PlacedWidget
+from finance_tool.store.secrets import SECRET_KEYS, load_secrets, save_secrets
+from finance_tool.store.store import Store, StoreError, new_id
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+DEFAULT_PORT = 8000
+MAX_BODY = 64 * 1024 * 1024          # statements arrive base64-encoded
+
+# Tables the UI may write through the generic entity routes. Reviews, imports, messages
+# and the audit log are written only by the engine, never edited by hand.
+WRITABLE = ("items", "accounts", "transactions", "rules", "goals", "tracker", "people",
+            "notes", "custom_tiles")
+READABLE = tuple(dbm.TABLES)
+
+SETTING_FIELDS: dict[str, type] = {
+    "lens": str, "canvas_active": str, "animate": bool, "currency": str,
+    "ai_provider": str, "ai_model": str, "ai_effort": str, "ai_base_url": str,
+    "ai_writes": bool, "ai_confirm": bool, "ai_tools_off": list, "review_threshold": float, "enable_bank_sync": bool,
+    "feed_provider": str, "feed_include_pending": bool, "inbox_poll_minutes": int,
+    "feed_poll_minutes": int, "onboarded": bool,
+}
+
+DEFAULT_DASHBOARD = (
+    ("hero_pl", 0, 0, 10, 4), ("due_soon", 10, 0, 6, 4), ("spent", 16, 0, 8, 4),
+    ("outgoing_ledger", 0, 4, 12, 7), ("incoming_ledger", 12, 4, 12, 7),
+    ("savings_goals", 0, 11, 8, 4), ("bills_calendar", 8, 11, 16, 6),
+)
+
+
+def _check_types(entity: Any) -> None:
+    """Refuse a field of the wrong primitive type before it reaches the store.
+
+    The codec is lenient on purpose (it reads old files); this is the trust boundary for
+    anything the UI sends, so a string in an amount is a 400 here and not a crash in a hook.
+    """
+    hints = typing.get_type_hints(type(entity))
+    for f in fields(entity):
+        value = getattr(entity, f.name)
+        if value is None:
+            continue
+        hint = hints.get(f.name)
+        if typing.get_origin(hint) in (typing.Union, types.UnionType):
+            options = [a for a in typing.get_args(hint) if a is not type(None)]
+            hint = options[0] if len(options) == 1 else None
+        if hint is float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{f.name} must be a number")
+            setattr(entity, f.name, float(value))
+        elif hint is int:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{f.name} must be a whole number")
+        elif hint is bool and not isinstance(value, bool):
+            raise ValueError(f"{f.name} must be true or false")
+        elif hint is str and not isinstance(value, str):
+            raise ValueError(f"{f.name} must be text")
+        elif typing.get_origin(hint) is list and not isinstance(value, list):
+            raise ValueError(f"{f.name} must be a list")
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _jsonable(value: Any) -> Any:
+    """Anything a hook or entity can hold, as JSON-safe values."""
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {(_jsonable(k) if isinstance(k, (date, datetime)) else str(k)): _jsonable(v)
+                for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(v) for v in value]
+    if is_dataclass(value) and not isinstance(value, type):
+        return {f.name: _jsonable(getattr(value, f.name)) for f in fields(value)}
+    return str(value)
+
+
+def _day(value: Any, default: date | None = None) -> date | None:
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except (TypeError, ValueError):
+        return default
+
+
+def _payload(data: WidgetData | None) -> dict | None:
+    if data is None:
+        return None
+    return {
+        "value": data.value, "delta": data.delta, "sign": data.effective_sign,
+        "note": data.note, "is_empty": data.is_empty, "has_series": data.has_series,
+        "series": None if data.series is None
+        else [[d.isoformat(), v] for d, v in data.series],
+        "rows": None if data.rows is None else [
+            {"label": r.label, "value": r.value, "detail": r.detail,
+             "sign": r.effective_sign, "tags": list(r.tags), "target": _jsonable(r.target),
+             "reference": _jsonable(r.reference)} for r in data.rows],
+        "extra": _jsonable(data.extra),
+    }
+
+
+class WebApp:
+    """Route logic, separate from the socket so it can be tested directly."""
+
+    def __init__(self, data_dir: Path, *, today: date | None = None,
+                 store: Store | None = None):
+        self.data_dir = Path(data_dir)
+        self.fixed_today = today
+        self.cache = HookCache()
+        self.store = store if store is not None else Store.load(self.data_dir)
+        self._seed()
+
+    # ------------------------------------------------------------------ plumbing
+
+    def today(self) -> date:
+        return self.fixed_today or date.today()
+
+    @property
+    def secrets_file(self) -> Path:
+        return self.data_dir / "secrets.json"
+
+    def secrets(self):
+        return load_secrets(self.secrets_file)
+
+    def _seed(self) -> None:
+        """First run, or a corrupt layout: a Dashboard, never a blank canvas (§8)."""
+        store = self.store
+        if not store.settings.grid_dots:
+            # Layouts used the twelve-column grid. The canvas is now a square dot grid at
+            # twice the column resolution, so horizontal coordinates double; rows keep
+            # their 40px pitch.
+            for canvas in store.settings.canvases:
+                for widget in canvas.widgets:
+                    widget.x *= 2
+                    widget.w *= 2
+            store.settings.grid_dots = True
+            if not store.read_only:
+                store.save_settings()
+        if store.read_only:
+            return
+        if not store.settings.canvases:
+            widgets = [PlacedWidget(widget=w, x=x, y=y, w=w_, h=h)
+                       for w, x, y, w_, h in DEFAULT_DASHBOARD]
+            store.add_canvas("Dashboard", widgets)
+            store.save_settings()
+        elif store.canvas(store.settings.canvas_active) is None:
+            store.settings.canvas_active = store.settings.canvases[0].id
+            store.save_settings()
+
+    def _commit(self, action: str = "", target: str = "", detail: str = "") -> None:
+        if action:
+            auditlog.record(self.store, "user", action, target=target, detail=detail)
+        self.store.save()
+
+    # ------------------------------------------------------------------ bootstrap
+
+    def bootstrap(self) -> dict:
+        store, view = self.store, self.store.view()
+        secrets = self.secrets()
+        status = factory.provider_status(store, secrets)
+        sources = {name: bool(secrets.has(name)) for name in SECRET_KEYS}
+        return {
+            "today": self.today().isoformat(),
+            "settings": _jsonable({k: getattr(store.settings, k) for k in SETTING_FIELDS}
+                                  | {"anchor": store.settings.anchor}),
+            "canvases": [_jsonable(c) for c in store.settings.canvases],
+            "accounts": [_jsonable(a) for a in view.accounts],
+            "has_data": bool(view.accounts or view.transactions or view.items),
+            "categories": {"names": list(cats.names()),
+                           "options": classify.category_options(view),
+                           "parents": cats.parent_map(),
+                           "top": list(cats.top_level())},
+            "hooks": hooks.hook_ids(),
+            "account_scoped": sorted(ACCOUNT_SCOPED),
+            "views": {k: [{"id": a, "label": b} for a, b in v]
+                      for k, v in hookviews.MERGED_VIEWS.items()},
+            "custom_tiles": [_jsonable(t) for t in store.doc.custom_tiles],
+            "ai": {**status, "writes": store.settings.ai_writes, "confirm": store.settings.ai_confirm,
+                   "proposals": list(store.__dict__.get("proposals", []))},
+            "secrets": sources,
+            "notes": list(store.notes),
+            "read_only": store.read_only,
+            "data_dir": str(self.data_dir),
+            "afm_found": self._afm_path() is not None,
+            "version": store.version,
+        }
+
+    def _afm_path(self) -> Path | None:
+        candidate = paths.APP_ROOT.parent / "AI Finance Manager" / "data" / "finance.db"
+        return candidate if candidate.exists() else None
+
+    # ------------------------------------------------------------------ tiles
+
+    def _context(self, lens: str, anchor: date) -> HookContext:
+        lens = per.normalise_lens(lens)
+        start, end = per.range_for_lens(lens, anchor)
+        return HookContext(store=self.store.view(), lens=lens, start=start, end=end,
+                           label=per.label_for(lens, (start, end)), today=self.today())
+
+    def _run_one(self, ctx: HookContext, hook_id: str, config: dict) -> WidgetData | None:
+        if hook_id.startswith("custom:"):
+            tile = self.store.get("custom_tiles", hook_id.split(":", 1)[1])
+            if tile is None:
+                raise ApiError(404, "that custom tile no longer exists")
+            return customtiles.run_tile(self.store, tile)
+        hook = hooks.get_hook(hook_id)
+        if hook is None:
+            raise ApiError(404, f"unknown tile {hook_id!r}")
+        return self.cache.call(hook_id, hook, ctx, config)
+
+    def tiles(self, body: dict) -> dict:
+        lens = per.normalise_lens(str(body.get("lens") or self.store.settings.lens))
+        anchor = _day(body.get("anchor"), self.today())
+        ctx = self._context(lens, anchor)
+        requests = [t for t in (body.get("tiles") or []) if isinstance(t, dict)]
+        # pl_trend reads the donut beside it, so the donut runs first (§28 peers).
+        requests.sort(key=lambda t: t.get("hook") == "pl_trend")
+        peers: dict[str, WidgetData] = {}
+        out: dict[str, Any] = {}
+        for request in requests:
+            key = str(request.get("key") or request.get("hook"))
+            hook_id = str(request.get("hook") or "")
+            config = request.get("config") if isinstance(request.get("config"), dict) else {}
+            try:
+                data = self._run_one(replace(ctx, peers=dict(peers)) if peers else ctx,
+                                     hook_id, config)
+                if data is not None:
+                    peers[hook_id] = data
+                out[key] = {"data": _payload(data)}
+            except ApiError as exc:
+                out[key] = {"error": exc.message}
+            except ValueError as exc:                       # a custom tile's own query
+                out[key] = {"error": str(exc)}
+            except Exception as exc:                        # a tile may never take the canvas
+                out[key] = {"error": f"{type(exc).__name__}: {exc}"}
+        return {"period": {"lens": ctx.lens, "start": ctx.start.isoformat(),
+                           "end": ctx.end.isoformat(), "label": ctx.label},
+                "version": self.store.version, "tiles": out}
+
+    def period(self, query: dict) -> dict:
+        lens = per.normalise_lens(query.get("lens", "month"))
+        anchor = _day(query.get("anchor"), self.today())
+        steps = int(query.get("step") or 0)
+        start, end = per.step_lens(lens, anchor, steps) if steps else \
+            per.range_for_lens(lens, anchor)
+        return {"lens": lens, "anchor": start.isoformat(), "start": start.isoformat(),
+                "end": end.isoformat(), "label": per.label_for(lens, (start, end))}
+
+    # ------------------------------------------------------------------ settings
+
+    def patch_settings(self, body: dict) -> dict:
+        store = self.store
+        for name, kind in SETTING_FIELDS.items():
+            if name not in body:
+                continue
+            value = body[name]
+            if name == "currency" and value != store.settings.currency and (
+                    store.doc.accounts or store.doc.transactions):
+                raise ApiError(409, "The currency is fixed once an account or "
+                                    "transaction exists.")
+            if name == "ai_tools_off":
+                if not isinstance(value, list):
+                    raise ApiError(400, "ai_tools_off must be a list of tool names")
+                value = [str(part) for part in value]
+            else:
+                try:
+                    value = kind(value) if kind is not bool else bool(value)
+                except (TypeError, ValueError):
+                    raise ApiError(400, f"{name} is not a valid {kind.__name__}") from None
+            if name == "review_threshold" and not 0 <= value <= 1:
+                raise ApiError(400, "The review threshold is between 0 and 100%.")
+            setattr(store.settings, name, value)
+        if "anchor" in body:
+            store.settings.anchor = _day(body["anchor"])
+        store.version += 1
+        store.save_settings()
+        return self.bootstrap()["settings"] | {}
+
+    # ------------------------------------------------------------------ canvases
+
+    def canvas_create(self, body: dict) -> dict:
+        name = str(body.get("name") or "").strip() or "Untitled"
+        canvas = self.store.add_canvas(name, [])
+        self.store.save_settings()
+        return _jsonable(canvas)
+
+    def canvas_update(self, canvas_id: str, body: dict) -> dict:
+        canvas = self.store.canvas(canvas_id)
+        if canvas is None:
+            raise ApiError(404, "no such canvas")
+        if "name" in body:
+            name = str(body["name"]).strip()
+            if not name:
+                raise ApiError(400, "A canvas needs a name.")
+            canvas.name = name
+        if "widgets" in body:
+            try:
+                canvas.widgets = [codec.decode_dataclass(PlacedWidget, w)
+                                  for w in body["widgets"]]
+            except (TypeError, ValueError, KeyError) as exc:
+                raise ApiError(400, f"bad layout: {exc}") from exc
+        self.store.version += 1
+        self.store.save_settings()
+        return _jsonable(canvas)
+
+    def canvas_delete(self, canvas_id: str) -> dict:
+        if not self.store.delete_canvas(canvas_id):
+            raise ApiError(409, "The last canvas cannot be deleted.")
+        self.store.save_settings()
+        return {"ok": True, "active": self.store.settings.canvas_active}
+
+    def canvas_move(self, canvas_id: str, body: dict) -> dict:
+        self.store.reorder_canvas(canvas_id, int(body.get("index", 0)))
+        self.store.save_settings()
+        return {"ok": True}
+
+    def canvas_duplicate(self, canvas_id: str) -> dict:
+        source = self.store.canvas(canvas_id)
+        if source is None:
+            raise ApiError(404, "no such canvas")
+        copy = self.store.add_canvas(f"{source.name} copy",
+                                     [replace(w, config=dict(w.config))
+                                      for w in source.widgets])
+        self.store.save_settings()
+        return _jsonable(copy)
+
+    # ------------------------------------------------------------------ entities
+
+    def entity_list(self, table: str, query: dict) -> dict:
+        if table not in READABLE:
+            raise ApiError(404, "unknown table")
+        rows = [_jsonable(e) for e in getattr(self.store.doc, table)]
+        return {"rows": rows, "total": len(rows)}
+
+    def entity_get(self, table: str, entity_id: str) -> dict:
+        if table not in READABLE:
+            raise ApiError(404, "unknown table")
+        entity = self.store.get(table, entity_id)
+        if entity is None:
+            raise ApiError(404, "not found")
+        return _jsonable(entity)
+
+    def entity_save(self, table: str, entity_id: str | None, body: dict) -> dict:
+        if table not in WRITABLE:
+            raise ApiError(403, f"{table} cannot be edited here")
+        cls = dbm.TABLES[table][0]
+        if entity_id is None:
+            merged = dict(body)
+            merged.setdefault("id", new_id(table))
+        else:
+            current = self.store.get(table, entity_id)
+            if current is None:
+                raise ApiError(404, "not found")
+            merged = codec.encode(current) | {k: v for k, v in body.items() if k != "id"}
+        try:
+            entity = codec.decode_dataclass(cls, merged)
+            _check_types(entity)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise ApiError(400, f"That {table[:-1] if table.endswith('s') else table} "
+                                f"could not be read: {exc}") from exc
+        if table == "custom_tiles":
+            try:
+                customtiles.run_tile(self.store, entity)
+            except ValueError as exc:
+                raise ApiError(400, f"The query was refused: {exc}") from exc
+            entity.updated_at = datetime.now()
+            entity.created_at = entity.created_at or entity.updated_at
+        if table == "transactions" and entity_id is not None:
+            # The category goes through review so an open question is closed with it.
+            before = self.store.get(table, entity_id)
+            if (entity.category or "") != (before.category or ""):
+                if entity.category:
+                    review.resolve_transaction(self.store, entity_id, entity.category)
+                    entity.category = self.store.get(table, entity_id).category
+                else:
+                    # Clearing a category is a real edit (it is what undo does).
+                    entity.category = None
+                    entity.category_source = ""
+                    entity.category_confidence = None
+        if entity_id is None:
+            self.store.add(table, entity)
+        else:
+            self.store.update(table, entity)
+        label = getattr(entity, "name", "") or getattr(entity, "title", "") \
+            or getattr(entity, "description", "") or entity.id
+        self._commit("create" if entity_id is None else "edit", f"{table}/{entity.id}",
+                     str(label)[:80])
+        return _jsonable(entity)
+
+    def entity_delete(self, table: str, entity_id: str) -> dict:
+        if table not in WRITABLE:
+            raise ApiError(403, f"{table} cannot be deleted here")
+        entity = self.store.get(table, entity_id)
+        if entity is None:
+            raise ApiError(404, "not found")
+        if table == "accounts" and any(t.account == entity_id
+                                       for t in self.store.doc.transactions):
+            raise ApiError(409, "This account still has transactions, so it cannot be "
+                                "deleted.")
+        self.store.revision("before-delete")
+        if table == "items":
+            self.store.delete_item(entity_id)
+        else:
+            self.store.remove(table, entity_id)
+        self._commit("delete", f"{table}/{entity_id}",
+                     str(getattr(entity, "name", "") or getattr(entity, "title", ""))[:80])
+        return {"ok": True}
+
+    def occurrence(self, item_id: str, body: dict) -> dict:
+        action = str(body.get("action") or "")
+        occ = _day(body.get("date"))
+        if occ is None:
+            raise ApiError(400, "a date is required")
+        store = self.store
+        try:
+            if action == "paid":
+                store.mark_paid(item_id, occ, bool(body.get("paid", True)))
+            elif action == "share_paid":
+                store.mark_share_paid(item_id, occ, str(body.get("person")),
+                                      bool(body.get("paid", True)))
+            elif action == "cancel":
+                store.cancel_occurrence(item_id, occ)
+            elif action == "uncancel":
+                store.uncancel_occurrence(item_id, occ)
+            elif action == "override":
+                store.set_override(item_id, occ, str(body["field"]), body.get("value"))
+            elif action == "clear_override":
+                store.clear_override(item_id, occ, body.get("field"))
+            else:
+                raise ApiError(400, f"unknown action {action!r}")
+        except (StoreError, KeyError) as exc:
+            raise ApiError(400, str(exc)) from exc
+        self._commit()
+        return _jsonable(store.get("items", item_id))
+
+
+    # ------------------------------------------------------------------ plan actions
+
+    def settle_person(self, person_id: str) -> dict:
+        """Mark every unpaid share this person owes as paid (the roster's Settle up)."""
+        view = self.store.view()
+        if view.person(person_id) is None:
+            raise ApiError(404, "no such person")
+        span = shared.default_span(view, self.today())
+        count = 0
+        for row in shared.share_rows(view, *span, include_paid=False):
+            if person_id in row.unpaid:
+                self.store.mark_share_paid(row.occurrence.item_id, row.occurrence.date,
+                                           person_id, True)
+                count += 1
+        self._commit("settle_up", person_id, f"{count} shares marked paid")
+        return {"settled": count}
+
+    def track_charge(self, body: dict) -> dict:
+        """Turn an untracked recurring charge into a plan item (nothing is written before)."""
+        days = int(body.get("interval_days") or 30)
+        if days <= 8:
+            rule = "FREQ=WEEKLY"
+        elif days <= 16:
+            rule = "FREQ=WEEKLY;INTERVAL=2"
+        elif days <= 45:
+            rule = "FREQ=MONTHLY"
+        elif days <= 100:
+            rule = "FREQ=MONTHLY;INTERVAL=3"
+        else:
+            rule = "FREQ=YEARLY"
+        txns = [self.store.get("transactions", str(i)) for i in body.get("ids") or []]
+        txns = [t for t in txns if t is not None]
+        category = next((t.category for t in txns if t.category), "") or "Subscriptions"
+        start = max((t.date for t in txns if t.date), default=self.today())
+        item = Item(id=new_id("items"), name=str(body.get("name") or body.get("merchant")
+                                                  or "Charge"),
+                    type=EXPENSE, amount=abs(float(body.get("average") or 0)),
+                    start=start, recurrence={"rrule": rule}, category=category,
+                    subscription=True)
+        self.store.add_item(item)
+        self._commit("track_charge", item.id, item.name)
+        return _jsonable(item)
+
+    # ------------------------------------------------------------------ transactions
+
+    def transactions(self, query: dict) -> dict:
+        view = self.store.view()
+        txns = list(view.transactions)
+        if query.get("include_transfers") != "true":
+            txns = [t for t in txns if not cats.is_transfer(t.category)]
+        accounts = {a.id: a for a in view.accounts}
+        q = (query.get("q") or "").strip().casefold()
+        if q:
+            txns = [t for t in txns if q in (t.description or "").casefold()
+                    or q in (t.merchant or "").casefold()
+                    or q in (t.category or "").casefold()
+                    or any(q in tag.casefold() for tag in t.tags)]
+        for key in ("account", "category", "merchant"):
+            wanted = query.get(key)
+            if wanted:
+                txns = [t for t in txns if (getattr(t, key) or "") == wanted]
+        if query.get("tag"):
+            txns = [t for t in txns if query["tag"] in t.tags]
+        if query.get("review") == "true":
+            txns = [t for t in txns if t.needs_review]
+        if query.get("uncategorised") == "true":
+            txns = [t for t in txns if not t.category]
+        if query.get("type") in {"in", "out"}:
+            want_in = query["type"] == "in"
+            txns = [t for t in txns if (t.amount > 0) == want_in]
+        start, end = _day(query.get("start")), _day(query.get("end"))
+        if start:
+            txns = [t for t in txns if t.date and t.date >= start]
+        if end:
+            txns = [t for t in txns if t.date and t.date <= end]
+        sort = query.get("sort") or "date"
+        reverse = (query.get("dir") or "desc") == "desc"
+        keys: dict[str, Callable] = {
+            "date": lambda t: (t.date or date.min, t.id),
+            "amount": lambda t: t.amount,
+            "description": lambda t: (t.description or "").casefold(),
+            "merchant": lambda t: (t.merchant or "").casefold(),
+            "category": lambda t: (t.category or "").casefold(),
+            "account": lambda t: (accounts[t.account].name if t.account in accounts
+                                  else "").casefold(),
+        }
+        txns.sort(key=keys.get(sort, keys["date"]), reverse=reverse)
+        total = len(txns)
+        offset = max(0, int(query.get("offset") or 0))
+        limit = max(1, min(int(query.get("limit") or 100), 1000))
+        return {"total": total, "offset": offset,
+                "sum": round(sum(t.amount for t in txns), 2),
+                "rows": [_jsonable(t) for t in txns[offset:offset + limit]]}
+
+    def bulk_category(self, body: dict) -> dict:
+        category = str(body.get("category") or "").strip()
+        if not category:
+            raise ApiError(400, "choose a category")
+        done = 0
+        for txn_id in body.get("ids") or []:
+            if review.resolve_transaction(self.store, str(txn_id), category):
+                done += 1
+        self._commit("set_category", f"{done} transactions", category)
+        return {"updated": done}
+
+    # ------------------------------------------------------------------ review
+
+    def _review_row(self, item) -> dict:
+        txn = self.store.get("transactions", item.transaction_id)
+        account = self.store.get("accounts", txn.account) if txn else None
+        return {**_jsonable(item),
+                "transaction": _jsonable(txn),
+                "account_name": account.name if account else ""}
+
+    def review_list(self, query: dict) -> dict:
+        items = review.open_items(self.store.view())
+        rows = [self._review_row(i) for i in items]
+        wanted = query.get("filter") or "all"
+        q = (query.get("q") or "").strip().casefold()
+        if wanted != "all":
+            rows = [r for r in rows if r["reason"] == wanted
+                    or (wanted == "no_suggestion" and not r["suggested_category"])]
+        if q:
+            rows = [r for r in rows if r["transaction"] and (
+                q in (r["transaction"].get("description") or "").casefold()
+                or q in (r["transaction"].get("merchant") or "").casefold())]
+        return {"rows": rows, "open": len(items),
+                "reasons": sorted({i.reason for i in items})}
+
+    def review_resolve(self, review_id: str, body: dict) -> dict:
+        category = str(body.get("category") or "").strip() or None
+        item = review.resolve(self.store, review_id, category,
+                              answer=str(body.get("answer") or ""),
+                              make_rule=bool(body.get("make_rule")),
+                              rule_pattern=body.get("pattern") or None)
+        if item is None:
+            raise ApiError(404, "that question was already answered")
+        self._commit("review_resolve", review_id,
+                     f"{category or 'left uncategorised'}"
+                     f"{' + rule' if body.get('make_rule') else ''}")
+        return {"ok": True, "open": review.open_count(self.store.view())}
+
+    def review_skip(self, review_id: str) -> dict:
+        if not review.skip(self.store, review_id):
+            raise ApiError(404, "that question was already answered")
+        self._commit("review_skip", review_id)
+        return {"ok": True, "open": review.open_count(self.store.view())}
+
+    def review_suggest(self, review_id: str, body: dict) -> dict:
+        """A category from the user's own description of a transaction (the mockup's AI field)."""
+        item = next((i for i in review.open_items(self.store.view()) if i.id == review_id), None)
+        if item is None:
+            raise ApiError(404, "that question was already answered")
+        note = str(body.get("note") or "").strip()
+        if not note:
+            raise ApiError(400, "Describe the transaction first.")
+        provider = factory.get_provider(self.store, self.secrets())
+        if provider is None:
+            status = factory.provider_status(self.store, self.secrets())
+            raise ApiError(503, status["reason"] or "No AI provider is configured.")
+        txn = next((t for t in self.store.doc.transactions
+                    if t.id == item.transaction_id), None)
+        if txn is None:
+            raise ApiError(404, "that transaction is no longer in the store")
+        row = {"date": txn.date.isoformat() if txn.date else None,
+               "description": txn.description, "merchant": txn.merchant,
+               "amount": txn.amount, "note": note}
+        try:
+            answers = provider.classify([row], classify.category_options(self.store.view()))
+        except LLMError as exc:
+            raise ApiError(502, str(exc)) from exc
+        if not answers:
+            raise ApiError(502, "The provider returned no classification.")
+        answer = answers[0]
+        return {"category": answer.category, "confidence": answer.confidence,
+                "reason": answer.reason}
+
+    def review_accept_all(self) -> dict:
+        done = 0
+        for item in review.open_items(self.store.view()):
+            if item.suggested_category:
+                if review.resolve(self.store, item.id, item.suggested_category):
+                    done += 1
+        self._commit("review_accept_all", "", f"{done} suggestions accepted")
+        return {"accepted": done, "open": review.open_count(self.store.view())}
+
+    def suggestions(self) -> dict:
+        found = cat.suggest_rules(self.store.view())
+        return {"rows": [{"index": i, "merchant": s.merchant, "occurrences": s.occurrences,
+                          "total": s.total, "category": s.category, "sample": s.sample,
+                          "tags": list(s.tags)} for i, s in enumerate(found)]}
+
+    def suggestion_accept(self, body: dict) -> dict:
+        found = cat.suggest_rules(self.store.view())
+        index = int(body.get("index", -1))
+        if not 0 <= index < len(found):
+            raise ApiError(404, "that suggestion has changed; reopen the list")
+        try:
+            rule = cat.accept_suggestion(self.store, found[index],
+                                         category=body.get("category") or None)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        self._commit("accept_suggestion", rule.id, f"{rule.match} -> {rule.category}")
+        return _jsonable(rule)
+
+    def classify_now(self) -> dict:
+        provider = factory.get_provider(self.store, self.secrets())
+        if provider is None:
+            status = factory.provider_status(self.store, self.secrets())
+            raise ApiError(503, status["reason"] or "No AI provider is configured.")
+        try:
+            stats = classify.classify_pending(self.store, classifier=provider)
+        except (LLMError, classify.ClassifyError) as exc:
+            raise ApiError(502, str(exc)) from exc
+        self._commit("classify_pending", "", "")
+        return _jsonable(stats)
+
+    # ------------------------------------------------------------------ import
+
+    def import_files(self, body: dict) -> dict:
+        inbox = self.data_dir / "statements" / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        processed = self.data_dir / "statements" / "processed"
+        written: list[tuple[Path, str | None]] = []
+        for entry in body.get("files") or []:
+            name = Path(str(entry.get("name") or "statement")).name
+            try:
+                data = base64.b64decode(entry.get("data") or "", validate=True)
+            except ValueError:
+                raise ApiError(400, f"{name} could not be read") from None
+            target = inbox / name
+            counter = 1
+            while target.exists():
+                target = inbox / f"{Path(name).stem}-{counter}{Path(name).suffix}"
+                counter += 1
+            target.write_bytes(data)
+            account = entry.get("account") or None
+            written.append((target, account))
+        outcomes = []
+        before = self.store.version
+        for path, account in written:
+            try:
+                outcome = intake.import_path(self.store, path, account=account)
+            except Exception as exc:
+                outcome = intake.ImportOutcome(filename=path.name, status="error",
+                                               error=str(exc))
+            outcomes.append((path, outcome))
+        if self.store.version != before:
+            self.store.save()
+        result = []
+        for path, outcome in outcomes:
+            warnings = list(outcome.warnings)
+            if outcome.status in {"ok", "already_imported"} and path.exists():
+                _ok, warning = intake._move(path, processed, outcome.record_id or "imported")
+                if warning:
+                    warnings.append(warning)
+            summary = outcome.summary
+            result.append({
+                "filename": outcome.filename, "status": outcome.status,
+                "error": outcome.error, "warnings": warnings,
+                "record_id": outcome.record_id,
+                "text": outcome.describe(),
+                "summary": _jsonable(summary) if summary is not None else None,
+            })
+        return {"files": result}
+
+    def scan_inbox(self) -> dict:
+        outcomes = intake.scan_inbox(self.store, folder=self.data_dir / "statements" / "inbox",
+                                     processed_dir=self.data_dir / "statements" / "processed")
+        return {"files": [{"filename": o.filename, "status": o.status, "error": o.error,
+                           "text": o.describe(), "warnings": o.warnings} for o in outcomes],
+                "at": datetime.now().isoformat(timespec="seconds"),
+                "inbox": str(self.data_dir / "statements" / "inbox")}
+
+    def sync_now(self) -> dict:
+        result = sync.run_sync(self.store, self.secrets(), today=self.today())
+        if result.ok:
+            self.store.save()
+        return {"ok": result.ok, "text": result.describe(),
+                "reconnect": result.needs_reconnect,
+                "warnings": result.warnings}
+
+    # ------------------------------------------------------------------ transfers
+
+    def transfers_detect(self) -> dict:
+        pairs = transfers.detect_transfers(self.store.view())
+        by_id = {t.id: t for t in self.store.doc.transactions}
+        accounts = {a.id: a.name for a in self.store.doc.accounts}
+        rows = []
+        for pair in pairs:
+            debit, credit = by_id.get(pair.debit_id), by_id.get(pair.credit_id)
+            protected = any(t is not None and t.category_source in transfers.PROTECTED_SOURCES
+                            and not cats.is_transfer(t.category) for t in (debit, credit))
+            rows.append({"debit_id": pair.debit_id, "credit_id": pair.credit_id,
+                         "amount": pair.amount, "day_gap": pair.day_gap,
+                         "date": debit.date.isoformat() if debit and debit.date else None,
+                         "from": accounts.get(pair.from_account, pair.from_account),
+                         "to": accounts.get(pair.to_account, pair.to_account),
+                         "protected": protected})
+        return {"rows": rows}
+
+    def transfers_apply(self, body: dict) -> dict:
+        wanted = {(p["debit_id"], p["credit_id"]) for p in body.get("pairs") or []}
+        chosen = [p for p in transfers.detect_transfers(self.store.view())
+                  if (p.debit_id, p.credit_id) in wanted]
+        self.store.revision("before-transfers")
+        count = transfers.apply_transfers(self.store, chosen)
+        self._commit("file_transfers", "", f"{count} filed")
+        return {"filed": count}
+
+    # ------------------------------------------------------------------ sql, search
+
+    def sql(self, body: dict) -> dict:
+        if self.store.db_path is None:
+            raise ApiError(503, "this store has no database file")
+        started = time.perf_counter()
+        try:
+            result = sqlquery.run_query(str(body.get("sql") or ""),
+                                        path=self.store.db_path,
+                                        limit=int(body.get("limit") or 200))
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        result["ms"] = round((time.perf_counter() - started) * 1000, 1)
+        return _jsonable(result)
+
+    def schema(self) -> dict:
+        tables = []
+        for line in sqlquery.SCHEMA_DOC.splitlines():
+            m = re.match(r"^(\w+)\((.*)\)$", line.strip())
+            if m:
+                tables.append({"name": m.group(1),
+                               "columns": [c.strip() for c in m.group(2).split(",")]})
+        return {"tables": tables, "doc": sqlquery.SCHEMA_DOC}
+
+    def search(self, query: dict) -> dict:
+        results = search.search(self.store.view(), query.get("q") or "", limit=30)
+        return {"rows": [{"kind": r.kind, "id": r.id, "title": r.title,
+                          "subtitle": r.subtitle, "target": _jsonable(r.navigation)}
+                         for r in results]}
+
+    # ------------------------------------------------------------------ chat
+
+    def chat_history(self, query: dict) -> dict:
+        limit = max(1, min(int(query.get("limit") or 60), 500))
+        messages = self.store.doc.messages
+        visible = [m for m in messages if m.role in {"user", "assistant", "tool"}]
+        tail = visible[-limit:]
+        return {"total": len(visible), "messages": [
+            {"id": m.id, "role": m.role, "content": m.content, "thinking": m.thinking,
+             "tool_calls": _jsonable(m.tool_calls),
+             "at": m.created_at.isoformat() if m.created_at else None} for m in tail]}
+
+    def chat_send(self, body: dict) -> dict:
+        message = str(body.get("message") or "").strip()
+        if not message:
+            raise ApiError(400, "A message is required.")
+        provider = factory.get_provider(self.store, self.secrets())
+        if provider is None:
+            status = factory.provider_status(self.store, self.secrets())
+            raise ApiError(503, status["reason"] or "No AI provider is configured.")
+        try:
+            chat.send(self.store, message, provider=provider, today=self.today(),
+                      save=True, context=str(body.get("context") or ""))
+        except LLMError as exc:
+            raise ApiError(502, str(exc)) from exc
+        return self.chat_history({"limit": "60"})
+
+    def chat_clear(self) -> dict:
+        count = chat.clear(self.store)
+        self._commit("clear_chat", "", f"{count} messages")
+        return {"cleared": count}
+
+    def chat_delete(self, message_id: str) -> dict:
+        messages = self.store.doc.messages
+        index = next((i for i, m in enumerate(messages) if m.id == message_id), None)
+        if index is None:
+            raise ApiError(404, "that message is no longer in the transcript")
+        del messages[index]
+        self.store.save()
+        return self.chat_history({"limit": "60"})
+
+    def chat_truncate(self, body: dict) -> dict:
+        message_id = str(body.get("from") or "")
+        messages = self.store.doc.messages
+        index = next((i for i, m in enumerate(messages) if m.id == message_id), None)
+        if index is None:
+            raise ApiError(404, "that message is no longer in the transcript")
+        self.store.doc.messages = messages[:index]
+        self.store.save()
+        return self.chat_history({"limit": "60"})
+
+    # ------------------------------------------------------------------ approvals (Ask first)
+
+    def _proposal(self, proposal_id: str) -> dict:
+        queue = self.store.__dict__.setdefault("proposals", [])
+        found = next((p for p in queue if p["id"] == proposal_id), None)
+        if found is None:
+            raise ApiError(404, "that change was already decided, or the app restarted")
+        return found
+
+    def proposal_approve(self, proposal_id: str) -> dict:
+        entry = self._proposal(proposal_id)
+        snapshot = self.store.revision("before-approve")
+        result = json.loads(execute_tool(self.store, entry["tool"], entry["args"],
+                                         today=self.today(), approved=True))
+        self.store.__dict__["proposals"].remove(entry)
+        if "error" in result:
+            raise ApiError(400, str(result["error"]))
+        self.store.save()
+        undo_id = None
+        if snapshot is not None:
+            undo_id = new_id("undo")
+            self.store.__dict__.setdefault("undo", {})[undo_id] = snapshot
+        return {"ok": True, "result": result, "undo_id": undo_id}
+
+    def proposal_undo(self, body: dict) -> dict:
+        undo_id = str(body.get("id") or "")
+        queue = self.store.__dict__.get("undo") or {}
+        snapshot = queue.pop(undo_id, None)
+        if snapshot is None:
+            raise ApiError(404, "there is nothing to undo")
+        self.store.restore(snapshot)
+        self.cache.clear()
+        self._seed()
+        return {"ok": True}
+
+    def proposal_reject(self, proposal_id: str) -> dict:
+        entry = self._proposal(proposal_id)
+        self.store.__dict__["proposals"].remove(entry)
+        auditlog.record(self.store, "user", "reject_ai_change", target=entry["tool"],
+                        detail=json.dumps(entry["args"])[:200])
+        self.store.save()
+        return {"ok": True}
+
+    # ------------------------------------------------------------------ ai, secrets
+
+    def ai_tools(self) -> dict:
+        off = set(self.store.settings.ai_tools_off or [])
+        return {"tools": [{"name": spec.name, "description": spec.description,
+                           "write": spec.name in WRITE_TOOLS, "on": spec.name not in off}
+                          for spec in TOOL_SPECS],
+                "off": sorted(off)}
+
+    def ai_models(self) -> dict:
+        config = factory.resolve(self.store, self.secrets())
+        models: list[str] = []
+        if config["provider"] == "ollama":
+            try:
+                models = factory.list_models("ollama", config["base_url"])
+            except LLMError as exc:
+                raise ApiError(503, str(exc)) from exc
+        return {"provider": config["provider"], "model": config["model"], "models": models}
+
+    def ai_test(self, body: dict) -> dict:
+        provider = str(body.get("provider") or self.store.settings.ai_provider)
+        secrets = self.secrets()
+        key = str(body.get("api_key") or getattr(secrets, f"llm_{provider}", "") or "")
+        ok, text = factory.test_key(provider, str(body.get("model")
+                                                   or self.store.settings.ai_model),
+                                    key, body.get("base_url") or
+                                    self.store.settings.ai_base_url or None)
+        return {"ok": ok, "text": text}
+
+    def secret_set(self, name: str, body: dict) -> dict:
+        if name not in SECRET_KEYS or name == "app_pin_hash":
+            raise ApiError(404, "unknown credential")
+        secrets = self.secrets()
+        secrets.set(name, str(body.get("value") or "") or None)
+        save_secrets(secrets, self.secrets_file)
+        return {"ok": True, "secrets": {n: secrets.has(n) for n in SECRET_KEYS}}
+
+    def secret_clear(self, name: str | None) -> dict:
+        secrets = self.secrets()
+        for key in SECRET_KEYS if name is None else (name,):
+            if key not in SECRET_KEYS:
+                raise ApiError(404, "unknown credential")
+            if key == "app_pin_hash" and name is None:
+                continue
+            secrets.revoke(key)
+        save_secrets(secrets, self.secrets_file)
+        return {"ok": True, "secrets": {n: secrets.has(n) for n in SECRET_KEYS}}
+
+    def pin_set(self, body: dict) -> dict:
+        secrets = self.secrets()
+        pin, current = str(body.get("pin") or ""), str(body.get("current") or "")
+        if secrets.app_pin_hash and hash_pin(current) != secrets.app_pin_hash:
+            raise ApiError(403, "The current PIN is not right.")
+        if not pin:                                          # removing it
+            secrets.app_pin_hash = None
+        elif not re.fullmatch(r"\d{4,12}", pin):
+            raise ApiError(400, "A PIN is 4 to 12 digits.")
+        else:
+            secrets.app_pin_hash = hash_pin(pin)
+        save_secrets(secrets, self.secrets_file)
+        return {"ok": True, "set": bool(secrets.app_pin_hash)}
+
+    # ------------------------------------------------------------------ data
+
+    def profile_get(self) -> dict:
+        path = exports.ensure_profile(self.data_dir / "profile.md")
+        return {"text": path.read_text(encoding="utf-8"), "path": str(path)}
+
+    def profile_put(self, body: dict) -> dict:
+        path = exports.ensure_profile(self.data_dir / "profile.md")
+        path.write_text(str(body.get("text") or ""), encoding="utf-8")
+        return {"ok": True}
+
+    def export_all(self) -> dict:
+        files = exports.export_all(self.store, today=self.today(),
+                                   out_dir=self.data_dir / "exports")
+        return {"files": [str(f) for f in files], "folder": str(self.data_dir / "exports")}
+
+    def export_json(self) -> dict:
+        target = self.data_dir / "exports" / f"store-{datetime.now():%Y%m%d-%H%M%S}.json"
+        self.store.export_json(target)
+        return {"file": str(target)}
+
+    def revisions(self) -> dict:
+        return {"rows": [{"name": r.path.name, "when": r.when.isoformat(),
+                          "reason": r.reason, "size": r.size}
+                         for r in reversed(self.store.revisions())]}
+
+    def revision_make(self, body: dict) -> dict:
+        self.store.revision(str(body.get("reason") or "manual").strip() or "manual")
+        return self.revisions()
+
+    def revision_restore(self, body: dict) -> dict:
+        name = Path(str(body.get("name") or "")).name
+        target = next((r.path for r in self.store.revisions() if r.path.name == name), None)
+        if target is None:
+            raise ApiError(404, "that revision no longer exists")
+        self.store.restore(target)
+        self.cache.clear()
+        self._seed()
+        return {"ok": True}
+
+    def audit(self, query: dict) -> dict:
+        limit = max(1, min(int(query.get("limit") or 100), 500))
+        entries = auditlog.recent(self.store.view(), limit=limit)
+        return {"rows": [_jsonable(e) for e in entries]}
+
+    # ------------------------------------------------------------------ migration
+
+    def migrate(self, body: dict) -> dict:
+        from finance_tool import migrate_afm
+        source = Path(str(body.get("path") or self._afm_path() or ""))
+        dry = bool(body.get("dry_run", True))
+        # A store holding only the seeded Dashboard has nothing to protect, so it needs no force.
+        view = self.store.view()
+        empty = not (view.accounts or view.transactions or view.items or view.doc.messages)
+        force = bool(body.get("force")) or empty
+        try:
+            if dry:
+                report = migrate_afm.migrate(source, self.data_dir, dry_run=True,
+                                             force=force)
+            else:
+                self.store.close()
+                try:
+                    report = migrate_afm.migrate(source, self.data_dir,
+                                                 force=force)
+                finally:
+                    self.store = Store.load(self.data_dir)
+                    self.cache.clear()
+                    self._seed()
+        except (migrate_afm.MigrationError, StoreError) as exc:
+            raise ApiError(400, str(exc)) from exc
+        return {"report": _jsonable(report), "text": report.describe(),
+                "balanced": report.balanced}
+
+
+# --------------------------------------------------------------------------- routing
+
+Route = tuple[str, "re.Pattern[str]", Callable[..., Any]]
+
+
+def _routes(app: WebApp) -> list[Route]:
+    def r(method: str, pattern: str, fn: Callable[..., Any]) -> Route:
+        return method, re.compile(f"^{pattern}$"), fn
+
+    return [
+        r("GET", "/api/bootstrap", lambda m, q, b: app.bootstrap()),
+        r("POST", "/api/tiles", lambda m, q, b: app.tiles(b)),
+        r("GET", "/api/period", lambda m, q, b: app.period(q)),
+        r("PATCH", "/api/settings", lambda m, q, b: app.patch_settings(b)),
+        r("POST", "/api/canvases", lambda m, q, b: app.canvas_create(b)),
+        r("PUT", "/api/canvases/([^/]+)", lambda m, q, b: app.canvas_update(m[1], b)),
+        r("DELETE", "/api/canvases/([^/]+)", lambda m, q, b: app.canvas_delete(m[1])),
+        r("POST", "/api/canvases/([^/]+)/move", lambda m, q, b: app.canvas_move(m[1], b)),
+        r("POST", "/api/canvases/([^/]+)/duplicate",
+          lambda m, q, b: app.canvas_duplicate(m[1])),
+        r("POST", "/api/people/([^/]+)/settle", lambda m, q, b: app.settle_person(m[1])),
+        r("POST", "/api/charges/track", lambda m, q, b: app.track_charge(b)),
+        r("GET", "/api/transactions", lambda m, q, b: app.transactions(q)),
+        r("POST", "/api/transactions/category", lambda m, q, b: app.bulk_category(b)),
+        r("POST", "/api/items/([^/]+)/occurrence", lambda m, q, b: app.occurrence(m[1], b)),
+        r("GET", "/api/e/(\\w+)", lambda m, q, b: app.entity_list(m[1], q)),
+        r("POST", "/api/e/(\\w+)", lambda m, q, b: app.entity_save(m[1], None, b)),
+        r("GET", "/api/e/(\\w+)/([^/]+)", lambda m, q, b: app.entity_get(m[1], m[2])),
+        r("PUT", "/api/e/(\\w+)/([^/]+)", lambda m, q, b: app.entity_save(m[1], m[2], b)),
+        r("DELETE", "/api/e/(\\w+)/([^/]+)", lambda m, q, b: app.entity_delete(m[1], m[2])),
+        r("GET", "/api/review", lambda m, q, b: app.review_list(q)),
+        r("POST", "/api/review/accept-all", lambda m, q, b: app.review_accept_all()),
+        r("POST", "/api/review/([^/]+)/resolve", lambda m, q, b: app.review_resolve(m[1], b)),
+        r("POST", "/api/review/([^/]+)/skip", lambda m, q, b: app.review_skip(m[1])),
+        r("POST", "/api/review/([^/]+)/suggest", lambda m, q, b: app.review_suggest(m[1], b)),
+        r("GET", "/api/suggestions", lambda m, q, b: app.suggestions()),
+        r("POST", "/api/suggestions/accept", lambda m, q, b: app.suggestion_accept(b)),
+        r("POST", "/api/classify", lambda m, q, b: app.classify_now()),
+        r("POST", "/api/import", lambda m, q, b: app.import_files(b)),
+        r("POST", "/api/import/scan", lambda m, q, b: app.scan_inbox()),
+        r("POST", "/api/sync", lambda m, q, b: app.sync_now()),
+        r("GET", "/api/transfers", lambda m, q, b: app.transfers_detect()),
+        r("POST", "/api/transfers", lambda m, q, b: app.transfers_apply(b)),
+        r("POST", "/api/sql", lambda m, q, b: app.sql(b)),
+        r("GET", "/api/schema", lambda m, q, b: app.schema()),
+        r("GET", "/api/search", lambda m, q, b: app.search(q)),
+        r("GET", "/api/chat", lambda m, q, b: app.chat_history(q)),
+        r("POST", "/api/chat", lambda m, q, b: app.chat_send(b)),
+        r("DELETE", "/api/chat", lambda m, q, b: app.chat_clear()),
+        r("DELETE", "/api/chat/([^/]+)", lambda m, q, b: app.chat_delete(m[1])),
+        r("POST", "/api/chat/truncate", lambda m, q, b: app.chat_truncate(b)),
+        r("GET", "/api/ai/tools", lambda m, q, b: app.ai_tools()),
+        r("POST", "/api/proposals/([^/]+)/approve", lambda m, q, b: app.proposal_approve(m[1])),
+        r("POST", "/api/proposals/([^/]+)/reject", lambda m, q, b: app.proposal_reject(m[1])),
+        r("POST", "/api/proposals/undo", lambda m, q, b: app.proposal_undo(b)),
+        r("GET", "/api/ai/models", lambda m, q, b: app.ai_models()),
+        r("POST", "/api/ai/test", lambda m, q, b: app.ai_test(b)),
+        r("PUT", "/api/secrets/(\\w+)", lambda m, q, b: app.secret_set(m[1], b)),
+        r("DELETE", "/api/secrets/(\\w+)", lambda m, q, b: app.secret_clear(m[1])),
+        r("DELETE", "/api/secrets", lambda m, q, b: app.secret_clear(None)),
+        r("POST", "/api/pin", lambda m, q, b: app.pin_set(b)),
+        r("GET", "/api/profile", lambda m, q, b: app.profile_get()),
+        r("PUT", "/api/profile", lambda m, q, b: app.profile_put(b)),
+        r("POST", "/api/export", lambda m, q, b: app.export_all()),
+        r("POST", "/api/export-json", lambda m, q, b: app.export_json()),
+        r("GET", "/api/revisions", lambda m, q, b: app.revisions()),
+        r("POST", "/api/revisions", lambda m, q, b: app.revision_make(b)),
+        r("POST", "/api/revisions/restore", lambda m, q, b: app.revision_restore(b)),
+        r("GET", "/api/audit", lambda m, q, b: app.audit(q)),
+        r("POST", "/api/migrate", lambda m, q, b: app.migrate(b)),
+    ]
+
+
+class Server:
+    """Owns the worker thread and the socket."""
+
+    def __init__(self, data_dir: Path, *, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
+                 today: date | None = None, static_dir: Path | None = None,
+                 store_factory: Callable[[], Store] | None = None):
+        if host not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError("the web app binds to loopback only")
+        self.static_dir = Path(static_dir) if static_dir else STATIC_DIR
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="store")
+        # The store must be opened on the thread that will use it.
+        self.app: WebApp = self.worker.submit(
+            lambda: WebApp(data_dir, today=today,
+                           store=store_factory() if store_factory else None)).result()
+        self.routes = _routes(self.app)
+        handler = type("Handler", (_Handler,), {"server_ref": self})
+        self.httpd = ThreadingHTTPServer((host, port), handler)
+
+    @property
+    def port(self) -> int:
+        return self.httpd.server_address[1]
+
+    def dispatch(self, method: str, path: str, body: dict) -> tuple[int, Any]:
+        parts = urlsplit(path)
+        route = unquote(parts.path).rstrip("/") or "/"
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        for verb, pattern, fn in self.routes:
+            match = pattern.match(route)
+            if match and verb == method:
+                try:
+                    result = self.worker.submit(fn, match, query, body).result()
+                    return 200, result
+                except ApiError as exc:
+                    return exc.status, {"error": exc.message}
+                except StoreError as exc:
+                    return 409, {"error": str(exc)}
+                except Exception as exc:
+                    return 500, {"error": f"{type(exc).__name__}: {exc}"}
+        if any(pattern.match(route) for _, pattern, _ in self.routes):
+            return 405, {"error": "method not allowed"}
+        return 404, {"error": "not found"}
+
+    def serve_forever(self) -> None:
+        try:
+            self.httpd.serve_forever()
+        finally:
+            self.close()
+
+    def close(self) -> None:
+        self.httpd.server_close()
+        try:
+            self.worker.submit(self.app.store.close).result(timeout=5)
+        except Exception:
+            pass
+        self.worker.shutdown(wait=False)
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server_ref: Server
+
+    def _send(self, status: int, payload: Any) -> None:
+        body = json.dumps(_jsonable(payload), ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _origin_ok(self) -> bool:
+        """A page on another site must not be able to write to a loopback server."""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        host = urlsplit(origin).hostname
+        return host in {"127.0.0.1", "localhost", "::1"}
+
+    def _body(self) -> dict:
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_BODY:
+            raise ApiError(413, "request too large")
+        raw = self.rfile.read(length) if length else b""
+        if not raw:
+            return {}
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            raise ApiError(400, "the body is not JSON") from None
+        if not isinstance(payload, dict):
+            raise ApiError(400, "the body must be an object")
+        return payload
+
+    def _api(self, method: str) -> None:
+        if not self._origin_ok():
+            return self._send(403, {"error": "cross-origin requests are refused"})
+        try:
+            body = self._body() if method in {"POST", "PUT", "PATCH", "DELETE"} else {}
+        except ApiError as exc:
+            return self._send(exc.status, {"error": exc.message})
+        status, payload = self.server_ref.dispatch(method, self.path, body)
+        self._send(status, payload)
+
+    def _static(self) -> None:
+        root = self.server_ref.static_dir.resolve()
+        route = unquote(urlsplit(self.path).path)
+        target = (root / route.lstrip("/")).resolve()
+        if not target.is_file() or root not in target.parents and target != root:
+            target = root / "index.html"             # the app routes itself
+        if not target.is_file():
+            body = (b"The frontend has not been built. Run `npm install && npm run build` "
+                    b"in the frontend folder.")
+            self.send_response(503)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        data = target.read_bytes()
+        kind = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        self.send_response(200)
+        self.send_header("Content-Type", kind + ("; charset=utf-8" if kind.startswith("text")
+                                                 or kind.endswith("javascript") else ""))
+        self.send_header("Content-Length", str(len(data)))
+        # Hashed assets never change; the shell must always be re-read.
+        immutable = "/assets/" in route
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable"
+                         if immutable else "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:  # noqa: N802
+        if self.path.startswith("/api/"):
+            self._api("GET")
+        else:
+            self._static()
+
+    def do_POST(self) -> None:  # noqa: N802
+        self._api("POST")
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._api("PUT")
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        self._api("PATCH")
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._api("DELETE")
+
+    def log_message(self, *_args) -> None:
+        """Quiet: a URL can carry a search and nothing here belongs in a log."""
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="GridFinance, in your browser")
+    parser.add_argument("--data-dir", type=Path, default=paths.DATA_DIR)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--demo", action="store_true",
+                        help="run on a throwaway copy of the demo data")
+    parser.add_argument("--no-browser", action="store_true")
+    args = parser.parse_args(argv)
+
+    data_dir, today, factory_ = args.data_dir, None, None
+    if args.demo:
+        import tempfile
+        from finance_tool.demo import TODAY, demo_store
+        data_dir = Path(tempfile.mkdtemp(prefix="gridfinance-demo-"))
+        today = TODAY
+
+        def factory_() -> Store:
+            store = demo_store(TODAY, data_dir=data_dir)
+            store.save()
+            return store
+
+    try:
+        server = Server(data_dir, port=args.port, today=today, store_factory=factory_)
+    except OSError as exc:
+        print(f"could not start on port {args.port}: {exc}", file=sys.stderr)
+        return 1
+    url = f"http://127.0.0.1:{server.port}"
+    print(f"GridFinance on {url}  (data: {data_dir})")
+    if not args.no_browser:
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

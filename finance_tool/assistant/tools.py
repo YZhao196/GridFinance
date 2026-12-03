@@ -252,12 +252,28 @@ def _profile_path(store: Store):
     return (store.data_dir / "profile.md") if store.data_dir is not None else None
 
 
+def propose(store: Store, name: str, args: dict, *, now: datetime | None = None) -> dict:
+    """Queue a write for the user's approval (Ask first). In memory: a restart drops it."""
+    queue = store.__dict__.setdefault("proposals", [])
+    entry = {"id": f"p{len(queue) + 1}-{int((now or datetime.now()).timestamp())}",
+             "tool": name, "args": dict(args or {}),
+             "at": (now or datetime.now()).isoformat(timespec="seconds")}
+    queue.append(entry)
+    return entry
+
+
 def execute_tool(store: Store, name: str, args: dict | None, *,
-                 today: date, now: datetime | None = None, actor: str = "ai") -> str:
+                 today: date, now: datetime | None = None, actor: str = "ai",
+                 approved: bool = False) -> str:
     args = args or {}
     if name in WRITE_TOOLS and not store.settings.ai_writes:
         return _json({"error": "The assistant is read-only. Turn on 'Allow ledger "
                                "edits' in Settings to let it categorise or annotate."})
+    if name in WRITE_TOOLS and store.settings.ai_confirm and not approved:
+        entry = propose(store, name, args, now=now)
+        return _json({"pending_approval": True, "action_id": entry["id"],
+                      "message": "This change is waiting for the user to approve it. "
+                                 "Tell them what you proposed; do not retry it."})
 
     view = store.view()
     moment = now or datetime.now()

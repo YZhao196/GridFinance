@@ -51,7 +51,7 @@ from finance_tool.store.entities import (
     Transaction,
 )
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 6
 
 DB_NAME = "store.db"
 

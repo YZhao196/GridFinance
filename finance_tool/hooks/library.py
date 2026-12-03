@@ -79,6 +79,14 @@ def hero_pl(ctx: HookContext, config: dict) -> WidgetData | None:
     summary = _totals_summary(ctx)
     if summary.plan.count == 0 and not summary.has_actual:
         return None
+    # Per-account actual net for the period, for the tile's account column.
+    by_account: dict[str, float] = {}
+    for txn in ctx.store.transactions:
+        if txn.date is not None and ctx.start <= txn.date <= ctx.end:
+            by_account[txn.account] = by_account.get(txn.account, 0.0) + txn.amount
+    accounts = [{"id": key, "name": (ctx.store.account(key).name if ctx.store.account(key) else key),
+                 "net": round(value, 2)}
+                for key, value in sorted(by_account.items(), key=lambda kv: -abs(kv[1]))]
     return widget_data(
         summary.net,
         delta=summary.plan_delta.net,
@@ -88,6 +96,55 @@ def hero_pl(ctx: HookContext, config: dict) -> WidgetData | None:
         expenses=summary.plan.expenses,
         actual_net=summary.actual_net,
         savings_rate=summary.savings_rate,
+        accounts=accounts,
+    )
+
+
+@hook("period_summary")
+def period_summary(ctx: HookContext, config: dict) -> WidgetData | None:
+    """In / Out / Net for the span, each with its change against the previous span."""
+    summary = _totals_summary(ctx)
+    if summary.plan.count == 0 and not summary.has_actual:
+        return None
+    return widget_data(
+        summary.net,
+        delta=summary.plan_delta.net,
+        note=summary.label,
+        income=summary.plan.income,
+        expenses=summary.plan.expenses,
+        net=summary.net,
+        actual_income=summary.actual.income,
+        actual_expenses=summary.actual.expenses,
+        prev_income=summary.prev_plan.income,
+        prev_expenses=summary.prev_plan.expenses,
+        prev_net=summary.prev_plan.net,
+        prev_label=per.label_for(ctx.lens, per.previous_range(ctx.lens, ctx.span)),
+        start=ctx.start.isoformat(), end=ctx.end.isoformat(),
+    )
+
+
+@hook("spending_calendar")
+def spending_calendar(ctx: HookContext, config: dict) -> WidgetData | None:
+    """A month of daily spend, with the plan's bills marked on their day."""
+    daily = an.daily_spend(ctx.store, ctx.span)
+    if not any(amount for _, amount in daily):
+        return None
+    peak = max((amount for _, amount in daily), default=0.0) or 1.0
+    bills: dict[str, list[dict[str, Any]]] = {}
+    for occ in led.bills_in_range(ctx.store, ctx.start, ctx.end, include_paid=True):
+        bills.setdefault(occ.date.isoformat(), []).append({
+            "name": occ.name, "amount": occ.amount, "paid": occ.paid,
+            "item_id": occ.item_id, "occurrence": occ.date.isoformat(),
+        })
+    days = [{"date": day.isoformat(), "total": round(amount, 2),
+             "bills": bills.get(day.isoformat(), [])}
+            for day, amount in daily]
+    return widget_data(
+        sum(amount for _, amount in daily),
+        note=ctx.label,
+        month=[ctx.start.year, ctx.start.month],
+        days=days,
+        peak=peak,
     )
 
 
@@ -595,11 +652,13 @@ def category_donut(ctx: HookContext, config: dict) -> WidgetData | None:
 
 def _donut_span(ctx: HookContext, config: dict) -> tuple[date, date]:
     months = int(config.get("months", 1))
+    # A month picked on a sibling tile (the trend line) narrows this tile alone (§10).
+    anchor = tile_scope._iso(config.get("anchor")) or ctx.start
     if months <= 1:
-        return per.range_for_lens(per.MONTH, ctx.start)
-    first = per.step_lens(per.MONTH, ctx.start, -(months - 1))[0]
+        return per.range_for_lens(per.MONTH, anchor)
+    first = per.step_lens(per.MONTH, anchor, -(months - 1))[0]
     start = per.range_for_lens(per.MONTH, first)[0]
-    return start, per.range_for_lens(per.MONTH, ctx.start)[1]
+    return start, per.range_for_lens(per.MONTH, anchor)[1]
 
 
 @hook("month_table")
@@ -670,7 +729,9 @@ def liquid_forecast(ctx: HookContext, config: dict) -> WidgetData | None:
 @hook("spending_composition")
 def spending_composition(ctx: HookContext, config: dict) -> WidgetData | None:
     basis = config.get("basis", "actual")
-    slices = an.spend_by_category(ctx.store, ctx.span, basis=basis)
+    picked = bool(config.get("anchor"))
+    span = _donut_span(ctx, config) if picked else ctx.span
+    slices = an.spend_by_category(ctx.store, span, basis=basis)
     if not slices:
         return None
     total = sum(value for _, value in slices)
@@ -680,7 +741,7 @@ def spending_composition(ctx: HookContext, config: dict) -> WidgetData | None:
                  "share": value / total if total else 0.0}
                 for label, value in slices],
         basis=basis,
-        note=per.label_for(ctx.lens, ctx.span),
+        note=per.label_for(per.MONTH if picked else ctx.lens, span),
     )
 
 

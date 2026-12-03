@@ -9,6 +9,9 @@ description = "A local-first personal budgeting backend: a recurring plan and a 
 requires-python = ">=3.13"
 dependencies = []
 
+[project.scripts]
+gridfinance = "finance_tool.webapp:main"
+
 [project.optional-dependencies]
 # Statement formats: without this extra, CSV, OFX and CAMT.053 still work and importing a
 # PDF reports the missing extra instead of failing obscurely.
@@ -27,3 +30,7 @@ all = [
 
 [tool.setuptools.packages.find]
 include = ["finance_tool*"]
+
+# The built frontend ships inside the package; running it needs no Node.
+[tool.setuptools.package-data]
+finance_tool = ["static/**/*"]

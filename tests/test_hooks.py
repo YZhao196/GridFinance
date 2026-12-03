@@ -725,6 +725,20 @@ def test_ai_tile_builder_lists_custom_tiles():
     assert data.rows[0].reference == {"kind": "tile", "id": "ct_1"}
 
 
+def test_the_merged_tiles_declare_their_views():
+    from finance_tool.hooks import views
+
+    assert views.views_for("hero_pl") == (
+        ("net", "Net"), ("in_out", "In / Out"), ("trend", "Trend"))
+    assert views.default_view("savings_goals") == "bars"
+    assert views.labels_for("people_roster") == {"rollup": "Rollup",
+                                                 "roster": "Roster"}
+    assert views.views_for("consumables")[1] == ("grid", "Grid")
+    assert views.views_for("notepad") == ()
+    for hook_id in views.MERGED_VIEWS:
+        assert library.get_hook(hook_id) is not None
+
+
 def test_the_merged_hooks_have_one_survivor_each():
     assert library.get_hook("goal_projection") is None
     assert library.get_hook("savings_goals") is not None

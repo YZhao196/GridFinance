@@ -159,13 +159,15 @@ def send(
     system = build_system(store, today=today, context=context)
     reply_text = ""
     used: list[str] = []
+    off = set(getattr(store.settings, "ai_tools_off", []) or [])
+    allowed = [spec for spec in TOOL_SPECS if spec.name not in off]
 
     for round_index in range(MAX_TOOL_ROUNDS + 1):
         final = round_index >= MAX_TOOL_ROUNDS
         # The last call is made without tools, so the model has to answer rather than
         # asking for work nobody can do.
         turn = provider.complete(system=system, messages=messages,
-                                 tools=None if final else TOOL_SPECS)
+                                 tools=None if final or not allowed else allowed)
         messages.append(neutral_assistant(turn))
         if turn.text:
             reply_text = turn.text

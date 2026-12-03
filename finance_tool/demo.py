@@ -141,7 +141,7 @@ def demo_store(today: date = TODAY, data_dir=None) -> Store:
     return Store(
         doc=demo_document(today),
         settings=Settings(currency="AUD", lens="month", anchor=date(today.year, today.month, 1),
-                          animate=False),
+                          animate=True),
         data_dir=data_dir,
         clock=lambda: datetime.combine(today, datetime.min.time()),
     )

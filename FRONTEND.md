@@ -171,40 +171,42 @@ The canvas is a grid of tiles. This section is the geometry; §4 is what goes in
 
 | Quantity | Value | Why |
 |---|---|---|
-| **Columns** | **12** at ≥1100px window width, **6** below | A tile's `x`/`w` are stored in the 12-column space and *not rewritten* when the window narrows, so widening restores the layout exactly. |
-| **Row height** | **24px** | The vertical unit. A tile's height is a multiple. |
+| **Columns** | as many **24px cells** as the window fits | A tile's `x`/`w` are stored in dots and *not rewritten* on resize; a wider window adds dots to the right, it never stretches a tile. |
+| **Cell** | **24 × 24px** | Square, so a horizontal step and a vertical step are both one dot. |
 | **Column gap** | **16px** | Between tiles. |
 | **Row gap** | **16px** | Between tiles. |
-| **Outer margin** | **32px** left/right, **24px** top | `spacing-07`. |
-| **Minimum tile** | **3 columns × 6 rows** for a text figure; per-widget floors in §6 | Below the floor the tile snaps back on drop (§8). |
+| **Pitch** | **40px** both ways | One dot per cell. |
+| **Outer margin** | **32px** left/right, **24px** top | `spacing-07`. One dot is the only minimum; a tile snaps one dot per step. |
 
 A tile's pixel rect is:
 
 ```
-column_width = (usable_width - 11 * 16) / 12
-x_px         = margin + column * (column_width + 16)
-width_px     = w * column_width + (w - 1) * 16
-y_px         = margin + row * (24 + 16)
-height_px    = h * 24 + (h - 1) * 16
+columns    = floor((usable_width + 16) / 40)
+x_px       = 32 + column * 40
+width_px   = w * 40 - 16
+y_px       = 24 + row * 40
+height_px  = h * 40 - 16
 ```
 
 ### 3.2 The dot grid
 
-- **A dot at every grid intersection.** Painted, not a background image, not CSS.
-- **Radius 0.9px**, colour `GRID` — the faintest ink in the app, deliberately
+- **One square dot per cell**, centred in the 16px gap: a 40px lattice on both axes.
+- **Radius 1px**, colour `GRID` — the faintest ink in the app, deliberately
   fainter than any divider.
 - **In edit mode** the dots switch to `GRID_EDIT`, one step brighter. The grid
   becomes legible exactly when it matters and is nearly invisible when it doesn't.
 - **Dots never appear inside a tile.** A tile paints its own `BG_CARD` fill over them.
+- **Every tile edge sits at the same 8px offset from the nearest dot**, so a move or
+  resize of one dot lands on the lattice exactly where it started.
 - **The dots are not interactive.** They are a ruler, not a target.
 
-### 3.3 Vertically unbounded, horizontally bounded
+### 3.3 Unbounded, with a fixed cell
 
 - **Down is free.** Dragging a tile past the bottom of the visible area extends the canvas.
 - **Headroom.** ~480px of droppable space is always kept below the last tile, so there is
   somewhere to drop without first scrolling. It shrinks to that minimum, never to zero.
-- **Across is fixed.** A tile cannot be dragged beyond column 12 (or 6). There is no
-  horizontal scrolling, ever. A canvas that needs more width needs another canvas.
+- **Across is as wide as the window.** The column count follows the window; a saved layout
+  wider than a narrow window scrolls horizontally rather than shrinking its tiles.
 - **Empty space below the last tile is normal** — the dot grid continues. It is not a
   layout bug and must not be "fixed" by centring or stretching anything.
 
@@ -215,18 +217,18 @@ A tile recomposes at five boundaries. **A band is a different composition, not a
 
 | Band | Condition | Renders |
 |---|---|---|
-| **Compact** | `w ≤ 3` | One number, one label, at most one spark. No axis, no legend, no rows. |
-| **Standard** | `w` 4–7 | Number + delta, or a small chart. |
-| **Wide** | `w ≥ 8` | Number + delta + series, side by side. |
+| **Compact** | `w ≤ 6` | One number, one label, at most one spark. No axis, no legend, no rows. |
+| **Standard** | `w` 7–15 | Number + delta, or a small chart. |
+| **Wide** | `w ≥ 16` | Number + delta + series, side by side. |
 | **Tall** | `h ≥ 4` | Adds a list under the summary. |
-| **Full** | `w = 12` | The ledger and table compositions. |
+| **Full** | `w ≥ 24` | The ledger and table compositions. |
 
 Rules:
 
-- **Tall and Full compose with a width band**, not instead of one. A 12-wide, 5-tall tile is
+- **Tall and Full compose with a width band**, not instead of one. A 24-wide, 5-tall tile is
   *Wide + Tall + Full* and renders all three behaviours.
-- **Band boundaries are inclusive at the lower edge**: exactly 3 columns is Compact, exactly
-  4 is Standard, exactly 8 is Wide.
+- **Band boundaries are inclusive at the lower edge**: exactly 6 dots is Compact, exactly
+  7 is Standard, exactly 16 is Wide.
 - **A widget must be acceptable at its floor.** That floor is the smallest span where it
   still says something true. Below it, the drop snaps back.
 - **Degrade, never lie.** If a band needs a series and only one point exists, show the number
@@ -248,7 +250,8 @@ Every tile has one, at the top, inside the padding. Four slots, left to right.
 | Slot | Contents | Type | Alignment |
 |---|---|---|---|
 | **Left** | The widget's name, sentence case, exactly as the catalogue spells it (`Due soon / overdue`, not `DUE SOON / OVERDUE`) | `label-01`, `TEXT_MUTED` | Left |
-| **Right, before the note** | The account selector, on account-scoped tiles only (§4.6): `Total` or one account | 24px-high compact select, `label-01`, `TEXT_SECONDARY`, borderless until hover | Right |
+| **Right, before the note** | The view switcher, on merged tiles only (§4.8): the current view's name | 20px-high text select, `label-01`, `TEXT_MUTED`, borderless until hover | Right |
+| **Right, before the view switcher** | The account selector, on account-scoped tiles only (§4.6): `Total` or one account | 24px-high compact select, `label-01`, `TEXT_SECONDARY`, borderless until hover | Right |
 | **Right** | The widget's `note` from `WidgetData`, when there is one (`+12 uncategorised`, `3 subscriptions`) | `label-01`, `TEXT_MUTED` | Right |
 | **Far right, edit mode only** | Drag handle (6-dot grip), then `×` | `TEXT_MUTED`, 16px | Right |
 
@@ -376,6 +379,28 @@ canvas lens. A compact period select sits in the header beside the account selec
 | **Label** | The tile's `note` is the resolved period (`September 2026`, `1–30 Sep 2026`), so a tile that ignores the canvas period says so. |
 | **Persistence** | The choice lives in the tile's config and survives a restart. Clearing it returns the tile to the canvas period. |
 
+### 4.8 The view switcher
+
+The four merged tiles carry a **tiny view select** in the header. It changes which
+presentation of the same data is shown; it never changes the data, the period, the account
+or the store. The options come from `hooks.views.views_for(hook_id)`; the choice is written
+to that tile's `config.view`.
+
+| | |
+|---|---|
+| **Control** | 20px high, text only with a chevron, `label-01`, `TEXT_MUTED`; no fill until hover, then `BG_HOVER`. It shows the current view's label, not an icon. |
+| **Behaviour** | Selecting an option writes `config.view` and re-renders the tile. Other tiles keep their own view. The default is the first option and is used when `config.view` is absent or unknown. |
+| **Bands** | The band still decides composition: each view has a Compact form (below), and a view never hides the tile. When the header is skipped because the tile is too short, the default view applies and the control is not drawn. |
+| **Keyboard** | `←`/`→` cycle the options while the control has focus; the menu uses the usual arrow/Enter keys. |
+| **Persistence** | `config.view` lives with the placed tile and survives a restart. It is presentation, not a store write. |
+
+| Tile | Views | Compact form |
+|---|---|---|
+| **Hero P&L** | **Net** (default) · In / Out · Trend | Net: the figure. In / Out: two stacked figures. Trend: sparkline over the net. |
+| **Goals** | **Bars** (default) · Rows | Bars: the first bar plus `+N`. Rows: the first row plus `+N`. |
+| **People** | **Rollup** (default) · Roster | Rollup: the total. Roster: the largest balance plus the people count. |
+| **Consumables** | **Rates** (default) · Grid | Rates: the annualised figure. Grid: the count and total spend. |
+
 ---
 
 ## 5. Data grids
@@ -440,7 +465,7 @@ Floors below are the smallest span at which the widget still says something true
 
 | Widget | Hook | Bands | Floor | What it shows, and what you can do |
 |---|---|---|---|---|
-| **Hero P&L** | `hero_pl` | C / S / W | 3×3 | The period's P&L in one tile. **Compact** shows net; **Standard** adds the `In` / `Out` line and the delta against the previous period; **Wide** shows `In` / `Out` / `Net` as three figures plus the 5-month sparkline from `extra.series`. Count-up on period change (`MS_COUNT` 700ms), note under it. Clicking a figure opens the ledger that feeds it; clicking the period label opens the lens menu. |
+| **Hero P&L** | `hero_pl` | C / S / W | 3×3 | The period's P&L in one tile. **Compact** shows net; **Standard** adds the `In` / `Out` line and the delta against the previous period; **Wide** shows `In` / `Out` / `Net` as three figures plus the 5-month sparkline from `extra.series`. Count-up on period change (`MS_COUNT` 700ms), note under it. Clicking a figure opens the ledger that feeds it; clicking the period label opens the lens menu. **Views: Net / In / Out / Trend** (§4.8). |
 | **Incoming ledger** | `incoming_ledger` | T / F | 6×4 | A data grid (§5) of income occurrences. Columns: Date · Item · Amount. Each row carries a recurrence glyph when the item repeats, its due date, a paid toggle, a priority dot and tag chips. **Activating a row opens that item's occurrence popout.** At Full it names every row; at Tall it shows as many as fit and ends with `+N more`. |
 | **Outgoing ledger** | `outgoing_ledger` | T / F | 6×4 | The same, expenses, with the total at the top right. |
 | **Spent** | `spent` | S / W / T | 4×3 | Total expenses for the period chosen on the tile (§4.7), not the canvas lens. Rows break the total down by category at Tall; each opens that category. The note states the period (`September 2026`). The account selector scopes it. |
@@ -448,7 +473,7 @@ Floors below are the smallest span at which the widget still says something true
 | **Weekly P&L** | `weekly_pl` | S / W | 4×3 | Paired in/out bars, one pair per week of the period, from `extra.series` and `extra.weeks`. **Hovering a bar shows that week's dates and both figures** in a tooltip on `BG_INVERSE`. Clicking a bar retargets the header's period to that week. |
 | **Due soon / overdue** | `due_soon` | C / S | 3×3 | Amber count of what is due within 7 days, and a red token for what is already overdue. **Colour and word always together** — `3 due soon`, never a bare coloured dot. Below, two figures: `Overdue $3.5k` and `Due soon $98`. Clicking opens the filtered ledger of exactly those rows. |
 | **Upcoming expenses** | `upcoming_expenses` | S / W / T / F | 6×4 | The next N days (default 30, configurable) of plan expenses as a list: due date, name and amount, in date order. The figure is the total. Clicking a row opens the occurrence. Empty reads `nothing due in the next 30 days`. |
-| **Goals** | `savings_goals` | S / W / T | 4×3 | One bar per goal at Standard: name, `saved of target`, projection. Tall switches to rows: saved, target, projected completion and monthly contribution. The figure is total saved; each row opens the goal's projection. |
+| **Goals** | `savings_goals` | S / W / T | 4×3 | One bar per goal at Standard: name, `saved of target`, projection. Tall switches to rows: saved, target, projected completion and monthly contribution. The figure is total saved; each row opens the goal's projection. **Views: Bars / Rows.** |
 | **Cost summary** | `cost_summary` | S / W | 4×3 | `monthly` figure, then `Count` / `Yearly` / `Owed` in a footer strip. Clicking `Count` opens the subscription list; `Owed` opens the people roster filtered to debtors. |
 | **Bills calendar** | `bills_calendar` | W / T / F | 8×4 | **Borderless.** Seven columns of weekdays, one cell per day, showing the plan's bills due that day from `extra.days`: name, amount and paid state, with `extra.peak` scaling the marker. Hovering a day lists its bills; clicking one opens the occurrence, and clicking empty space opens that day in the ledger. No spending heatmap; this is the plan, not the bank. Empty reads `No bills this month`. |
 | **Subscription list** | `subscription_list` | T / F | 6×4 | Data grid of recurring costs: name, monthly equivalent, next due. Rows show unpaid shares as `waiting on Sam`, and offer a **mark-paid** action in the row. Activating a row opens the item. |
@@ -457,8 +482,8 @@ Floors below are the smallest span at which the widget still says something true
 | **Pending categorisation** | `pending_categorisation` | S / W / T | 4×3 | The classifier's queue: payments it could not settle on its own. `value` is the count; rows name the merchant, the amount, and what the AI thought (its suggested category and confidence) or why it could not guess (`AI is unsure`, `no AI key`, `AI error`). Activating a row opens that review item; the footer opens the **Pending** page. **Distinct from Uncategorised review**: that tile is about rows with no category and rule suggestions, this one is the assistant's open questions. |
 | **Renewal timeline** | `renewal_timeline` | W / F | 8×4 | A dot-plot of the next 60 days, one dot per renewal, dot size by amount. `extra.total` heads it. Hovering a dot names the renewal and its date; clicking opens the occurrence. **Leaves only** — a category node holding children is not a renewal. |
 | **Untracked charges** | `untracked_charges` | S / W | 4×3 | Recurring charges the ledger does not know about, monthly and yearly estimates. Each row offers **Track this** — one click creates the item. Until then nothing is written. |
-| **People** | `people_roster` | C / S / T / F | 3×3 | Compact shows the rollup and the top two or three people; Standard and Tall list every person with outstanding, direction (`owes you` / `you owe`) and settled state. Rows carry a **settle up** action and open the person. |
-| **Consumables** | `consumables` | S / W / T / F | 4×3 | Compact and Wide show the annualised cost at the pace so far; Tall and Full show a grid of name, quantity, total, and cost per use, day and year. Activating a row opens the consumable. |
+| **People** | `people_roster` | C / S / T / F | 3×3 | Compact shows the rollup and the top two or three people; Standard and Tall list every person with outstanding, direction (`owes you` / `you owe`) and settled state. Rows carry a **settle up** action and open the person. **Views: Rollup / Roster.** |
+| **Consumables** | `consumables` | S / W / T / F | 4×3 | Compact and Wide show the annualised cost at the pace so far; Tall and Full show a grid of name, quantity, total, and cost per use, day and year. Activating a row opens the consumable. **Views: Rates / Grid.** |
 | **Predicted income** | `predicted_income` | S / W / T | 4×3 | Next month's expected income as the figure, with the sources listed under it at Tall. Each source row opens the item that produces it. |
 | **Net worth** | `net_worth` | C / S / W | 3×3 | Value, delta since the last reading, mini series. Where a snapshot is missing, the series simply starts later — no interpolation, no zero-filling. Accounts in another currency are **flagged in `extra.foreign`, never summed in**. |
 | **Accounts** | `accounts_overview` | T / F | 6×4 | One row per account: name, masked number, balance, balance-as-of and transaction count; the figure is net worth. Foreign-currency accounts are listed and flagged, never summed. Clicking opens the account popout. |
@@ -638,7 +663,7 @@ Non-negotiables:
 | **No data at all** | Tiles keep their places and read **No data**; the teaching block explains what to import. |
 | **One data point** | Show the number, suppress the series. A single point is a fact, not a trend. |
 | **Resize below floor** | Snap back, 120ms ease-out. No dialog, no error, no explanation. |
-| **Narrow window (<1100px)** | Grid drops to 6 columns and tiles step down a band. The 12-column geometry is **retained**, so widening restores the layout exactly. |
+| **Narrow window** | The fixed 40px grid shows fewer dots; tile positions and sizes are unchanged, and widening reveals more dots to the right. |
 | **Last canvas** | Delete is disabled, with the reason in the menu item itself. |
 | **Corrupt or missing layout** | Seed a default canvas and post one note. Never open blank. |
 | **Sync failed** | An explicit *reconnect required* — never a silent "no new transactions". |
@@ -886,6 +911,7 @@ names resolved by the theme, not re-specified here.
 | **Field** | Label above, 32px control, helper below, error below that. | Error replaces helper, keeps the row height. |
 | **Textarea** | 3–8 rows, mono only for SQL and code. | `Shift+Enter` newline where `Enter` commits. |
 | **Select** | 32px, native popup or custom list; type-ahead on categories and accounts. | The tile header variant is 24px and borderless until hover. |
+| **View switcher** | 20px text-only select with a chevron, showing the current view. | Only on merged tiles (§4.8); writes `config.view`, never data. |
 | **Checkbox / toggle** | 32px target; toggle for immediate settings, checkbox for multi-select. | Label is the hit target. |
 | **Slider** | Threshold and percentage fields, current value always printed. | Keyboard steps of 1; PageUp/PageDown of 10. |
 | **Chip** | `RADIUS_FULL`, `label-01`, 4px horizontal padding. | Filter chips carry `×`; status chips carry colour **and** a word. |
@@ -986,7 +1012,7 @@ calls it.
 | Phase | Deliverable | Done when |
 |---|---|---|
 | **0 — Shell** | App entry, theme module, store load, nav rail, header, empty canvas, palette skeleton. | The app opens an existing store, shows canvases and the header, and `tests/test_layering.py` still proves no Qt below `ui/`. |
-| **1 — Grid and tiles** | 12/6 grid, dot grid, tile cards, bands, drag/resize, edit mode, tile menu, hook cache. | Every catalogue hook renders at its floor; a resize snaps back below it; a restart restores the layout exactly. |
+| **1 — Grid and tiles** | square 40px dot grid, tile cards, bands, drag/resize, edit mode, tile menu, hook cache. | Every catalogue hook renders at one dot or more; a snap moves exactly one dot; a restart restores the layout exactly. |
 | **2 — Core tiles** | Glance and Depth catalogues, data grids, empty/No data states, account and period selectors. | All 50 tiles exist; transfers are absent; account/period scoping matches the hooks; a `rows=[]` note renders, never a blank frame. |
 | **3 — Editors and chrome** | Reference popouts, inline grid editing, command palette/search, notifications, keyboard map. | Every `reference` kind opens one surface; every mouse action has a keyboard path; focus is always visible. |
 | **4 — Review and settings** | Pending page, Settings sections, Import/inbox, transfers. | A review can be assigned, skipped and made into a rule; an import reports read/skipped/duplicates; a transfer can be found and filed; settings apply immediately and secrets never echo. |

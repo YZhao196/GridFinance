@@ -494,12 +494,19 @@ class Settings:
     ai_effort: str = ""
     ai_base_url: str = ""
     ai_writes: bool = True
+    # Ask first: a write the assistant wants to make waits for the user's approval.
+    ai_confirm: bool = False
+    # Tools the user has switched off in the assistant's Tools panel.
+    ai_tools_off: list[str] = field(default_factory=list)
     review_threshold: float = 0.6
     feed_provider: str = ""
     feed_include_pending: bool = False
     inbox_poll_minutes: int = 15
     feed_poll_minutes: int = 60
     onboarded: bool = False
+    # Canvas layouts were stored in twelve columns; the square dot grid needs a one-time
+    # doubling of every horizontal coordinate. Set once that migration has run.
+    grid_dots: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return encode(self)

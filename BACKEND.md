@@ -17,7 +17,7 @@ Read alongside `design-doc.md`, which is the specification, and `FRONTEND.md`, w
 interaction spec. This document describes what was *built*: the same decisions, plus the
 parts the spec left open, plus the traps that cost time.
 
-**Sizes.** 16.4k lines of backend / 56 files; 12.7k lines of tests. **1,157 tests passing**,
+**Sizes.** 16.4k lines of backend / 57 files; 12.8k lines of tests. **1,158 tests passing**,
 1 skipped (a POSIX file-mode check that cannot run on Windows). No `ui/`.
 
 ---
@@ -79,6 +79,7 @@ finance_tool/
   hooks/
     types.py       HookContext, WidgetData, Row
     scope.py       account and transfer scope applied before a hook runs
+    views.py       named views for the tiles that absorbed a merge
     templates.py   ratio, share_of, delta, cumulative, rolling_mean, scale, combine
     cache.py       memoisation keyed on store.version
     library.py     the 51 hooks the catalogue and the bell call
@@ -1042,6 +1043,7 @@ def hook(ctx: HookContext, config: dict) -> WidgetData | None
 |---|---|
 | `account` | An account id, or `"total"` / `"all"` / absent for every account. Only the hooks in `ACCOUNT_SCOPED` read bank data, and only they get a selector in the UI. |
 | `include_transfers` | Default false. When false, transactions in `Transfers` or `Credit Card Payment` are removed from the view before the hook sees it. |
+| `view` | A named presentation for a merged tile (`hero_pl`, `savings_goals`, `people_roster`, `consumables`). The hook returns the same data; the frontend chooses what to draw. `hooks.views.views_for(id)` lists the options and the default. |
 
 `scoped_context(ctx, config)` returns a context whose `store` is filtered to one account
 with transfer-kind rows removed; `HookCache.call` applies it, so every tile inherits both
@@ -1152,8 +1154,12 @@ the tiles that offer the account selector, and `supports_account(id)` is the loo
 set is deliberately smaller than the catalogue: a plan-only tile scoped to one account
 would show zero actual spend against an unchanged plan.
 
-`text_tile` returns the markdown a placed tile carries in its own `config.text`; it writes
-nothing, and the frontend saves the text with the canvas layout. `bills_calendar` groups the
+`hooks/views.py` names the presentations of the four merged tiles: `hero_pl` (net, in/out,
+trend), `savings_goals` (bars, rows), `people_roster` (rollup, roster) and `consumables`
+(rates, grid). `views_for(id)` is the frontend's list; `config.view` chooses one, and the
+hook's data does not change. `text_tile` returns the markdown a placed tile carries in its
+own `config.text`; it writes nothing, and the frontend saves the text with the canvas
+layout. `bills_calendar` groups the
 period's expense occurrences by effective due date — the plan, not bank spend. Three hooks
 were folded into their larger siblings: `goal_projection` into `savings_goals`,
 `owed_to_you` into `people_roster`, and `cost_per_use` into `consumables`. `accounts_overview`,
@@ -1259,6 +1265,9 @@ If a change breaks one of these, the change is wrong.
     bridge's `/ask` go through `assistant.chat.send` and `Settings.ai_writes`; they cannot
     bypass a refusal, and every allowed write is audited. The bridge refuses to start
     without a PIN and binds to loopback only. (`assistant_api.py`)
+37. **A view switcher changes presentation, not data.** A merged tile keeps one hook and one
+    result; `config.view` selects a presentation from `hooks.views`, and the tile's band
+    still decides the composition. It is canvas layout state, not a store write.
 
 ---
 

@@ -3,9 +3,11 @@
 A local-first personal budgeting backend: a recurring plan, a reconciled ledger, and the
 machinery that connects them to statements, live feeds and an AI assistant.
 
-**There is no frontend yet.** It was removed in 2026-10-08 to be redesigned; the backend,
-its tests and the documents are what exist. Everything runs from Python today.
-`FRONTEND.md` is the specification for the screen that replaces it.
+**Run it:** `python -m finance_tool.webapp` opens the app in your browser (loopback only,
+no Node needed). Add `--demo` for a throwaway copy of the demo data. The frontend is
+Preact + TypeScript in `frontend/`; `cd frontend && npm install && npm run build` writes
+it into `finance_tool/static/`, and `npm run dev` serves it with hot reload against a
+running backend.
 
 - `BACKEND.md` — the contract: store, engine, hooks, the AI features and the integration
   surfaces.
@@ -47,7 +49,7 @@ python -m pip install -e ".[all]"
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,157 tests in a few seconds.
+The suite is Qt-free and needs no display. It currently runs 1,158 tests in a few seconds.
 
 ## Where data lives
 
