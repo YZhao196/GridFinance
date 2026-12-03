@@ -35,6 +35,9 @@ export function Canvas() {
   // A layout saved on a wider window can extend past this one; keep its cells addressable.
   const rightmost = shown.reduce((m, i) => Math.max(m, i.x + i.w), 0);
   const cols = Math.max(colsFor(usable), rightmost);
+  // The mockup previews the settle: while a tile is dragged or resized, the tiles it will
+  // displace animate to the slots they will occupy, instead of jumping on release.
+  const preview = useMemo(() => (drag ? place(stored, drag.id, drag.now) : null), [drag, stored]);
 
   const commit = (items: Item[]) => {
     if (!canvas) return;
@@ -203,13 +206,13 @@ export function Canvas() {
             const activeDrag = drag?.id === p.widget ? drag : null;
             const moving = activeDrag?.dir === "move";
             // Both moving and resizing tiles sit on the grid while dragged, so the tile
-            // never leaps across cells on release.
-            const pos = activeDrag
-              ? { left: xPx(activeDrag.now.x), top: yPx(activeDrag.now.y) }
-              : { left: xPx(it.x), top: yPx(it.y) };
-            const w = activeDrag && !moving ? activeDrag.now.w : it.w;
-            const h = activeDrag && !moving ? activeDrag.now.h : it.h;
-            const cell = { ...p, x: it.x, y: it.y, w: it.w, h: it.h };
+            // never leaps across cells on release; the rest follow the settle preview.
+            const pv = activeDrag ? null : preview?.find((i) => i.id === p.widget);
+            const at = activeDrag ? activeDrag.now : pv ?? it;
+            const pos = { left: xPx(at.x), top: yPx(at.y) };
+            const w = at.w;
+            const h = at.h;
+            const cell = { ...p, x: at.x, y: at.y, w: at.w, h: at.h };
             const handle = (dir: Dir) => <div class={`handle ${dir}`} key={dir} onPointerDown={(e) => begin(e, p.widget, dir)} aria-hidden="true" />;
             return (
               <TileCard key={p.widget} placed={cell} def={def} result={tileData.value[p.widget]} editing={canEdit} dragging={!!moving}
@@ -219,11 +222,14 @@ export function Canvas() {
                 handles={handle("se")} />
             );
           })}
-          {drag && width > 0 && (
-            <div class={`drop-ghost ${drag.dir === "move" ? "instant" : ""}`} style={{ left: xPx(drag.now.x), top: yPx(drag.now.y), width: wPx(drag.now.w), height: hPx(drag.now.h) }}>
-              <span class="ghost-label">{drag.now.w} × {drag.now.h}{drag.dir === "move" ? ` · col ${drag.now.x + 1}, row ${drag.now.y + 1}` : ""}</span>
-            </div>
-          )}
+          {drag && width > 0 && (() => {
+            const land = preview?.find((i) => i.id === drag.id) ?? drag.now;
+            return (
+              <div class={`drop-ghost ${drag.dir === "move" ? "instant" : ""}`} style={{ left: xPx(land.x), top: yPx(land.y), width: wPx(land.w), height: hPx(land.h) }}>
+                <span class="ghost-label">{land.w} × {land.h}{drag.dir === "move" ? ` · col ${land.x + 1}, row ${land.y + 1}` : ""}</span>
+              </div>
+            );
+          })()}
         </div>
       </div>
       {canEdit && <Tray />}
