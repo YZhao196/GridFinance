@@ -31,12 +31,16 @@ export const hPx = (h: number) => h * PITCH - GAP;
 export const overlaps = (a: Rect, b: Rect) =>
   a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
+/** The side the mover arrives from, which decides where the tiles it meets are pushed. */
+export type Push = "left" | "right" | "down";
+
 /**
- * Place one item, push anything it now overlaps downward, then let every tile fall
- * upward into free space — the mockup's `settle()`. A tile dropped in empty space
- * therefore returns to the highest free row rather than leaving a gap.
+ * Place one item, push anything it now overlaps out of its way along `push`, then let
+ * every tile fall upward into free space. A horizontal move shoves the tiles it meets
+ * further along its own direction (and down at the canvas edge); a vertical move pushes
+ * down, as the mockup's `settle()` does. `cols` bounds a sideways push.
  */
-export function place(items: Item[], id: string, rect: Rect): Item[] {
+export function place(items: Item[], id: string, rect: Rect, push: Push = "down", cols = Infinity): Item[] {
   const mover: Item = { ...items.find((i) => i.id === id)!, ...rect };
   const rest = items.filter((i) => i.id !== id).map((i) => ({ ...i })).sort((a, b) => a.y - b.y || a.x - b.x);
   const placed: Item[] = [mover];
@@ -44,6 +48,13 @@ export function place(items: Item[], id: string, rect: Rect): Item[] {
     let guard = 0;
     let hit: Item[];
     while ((hit = placed.filter((p) => overlaps(p, other))).length && guard++ < 200) {
+      if (push === "right") {
+        const x = Math.max(...hit.map((p) => p.x + p.w));
+        if (x + other.w <= cols) { other.x = x; continue; }
+      } else if (push === "left") {
+        const x = Math.min(...hit.map((p) => p.x - other.w));
+        if (x >= 0) { other.x = x; continue; }
+      }
       other.y = Math.max(...hit.map((p) => p.y + p.h));
     }
     placed.push(other);

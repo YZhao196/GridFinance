@@ -6,13 +6,22 @@ import { Banner, Button, Icon, IconButton, Popout, PopBody } from "./components/
 import { Spark, useSize } from "./components/charts";
 import { money } from "./format";
 import {
-  GAP, MARGIN_X, MARGIN_Y, PITCH, canvasHeight, colsFor, compact, hPx, place, wPx, xPx, yPx, type Item,
+  GAP, MARGIN_X, MARGIN_Y, PITCH, canvasHeight, colsFor, compact, hPx, place, wPx, xPx, yPx, type Item, type Push,
 } from "./grid";
 import { active, anchor, boot, closePop, editing, lens, openPop, popouts, refresh, saveLayout, tileData, toast, type Pop } from "./state";
 import { TileCard } from "./tiles/Tile";
 
 type Dir = "move" | "se";
 interface Drag { id: string; dir: Dir; orig: Item; now: Item }
+
+/** The side a drag pushes from: along its dominant movement, down otherwise. */
+const pushFor = (dx: number, dy: number): Push =>
+  dx !== 0 && Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? "right" : "left") : "down";
+const dragPush = (d: Drag): Push => {
+  if (d.dir === "move") return pushFor(d.now.x - d.orig.x, d.now.y - d.orig.y);
+  const dw = d.now.w - d.orig.w, dh = d.now.h - d.orig.h;
+  return dw > 0 && dw >= dh ? "right" : "down";
+};
 
 const toItems = (ws: Placed[]): Item[] => ws.map((w) => ({ id: w.widget, x: w.x, y: w.y, w: w.w, h: w.h }));
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
@@ -37,7 +46,7 @@ export function Canvas() {
   const cols = Math.max(colsFor(usable), rightmost);
   // The mockup previews the settle: while a tile is dragged or resized, the tiles it will
   // displace animate to the slots they will occupy, instead of jumping on release.
-  const preview = useMemo(() => (drag ? place(stored, drag.id, drag.now) : null), [drag, stored]);
+  const preview = useMemo(() => (drag ? place(stored, drag.id, drag.now, dragPush(drag), cols) : null), [drag, stored, cols]);
 
   const commit = (items: Item[]) => {
     if (!canvas) return;
@@ -119,7 +128,7 @@ export function Canvas() {
       const d = dragRef.current;
       setDrag(null);
       if (!d) return;
-      const final = place(toItems(active.value?.widgets ?? []), d.id, d.now);
+      const final = place(toItems(active.value?.widgets ?? []), d.id, d.now, dragPush(d), cols);
       setSettling(true);
       setTimeout(() => setSettling(false), 140);
       commit(final);
@@ -150,11 +159,11 @@ export function Canvas() {
       const w = Math.max(1, Math.min(cols - it.x, it.w + d[0]));
       const h = Math.max(1, it.h + d[1]);
       if (w === it.w && h === it.h) return;
-      commit(place(stored, id, { x: it.x, y: it.y, w, h }));
+      commit(place(stored, id, { x: it.x, y: it.y, w, h }, d[0] > 0 ? "right" : "down", cols));
       return;
     }
     const next = { x: Math.max(0, Math.min(cols - it.w, it.x + d[0])), y: Math.max(0, it.y + d[1]), w: it.w, h: it.h };
-    commit(place(stored, id, next));
+    commit(place(stored, id, next, pushFor(d[0], d[1]), cols));
   };
 
   const remove = (id: string) => {

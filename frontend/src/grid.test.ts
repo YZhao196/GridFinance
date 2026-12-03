@@ -46,4 +46,36 @@ describe("place", () => {
     ]);
     expect(out.find((i) => i.id === "b")!.y).toBe(3);
   });
+  it("shoves a tile it meets rightwards when the mover comes from the left", () => {
+    const out = place([
+      { id: "a", x: 0, y: 0, w: 4, h: 4 },
+      { id: "b", x: 4, y: 0, w: 4, h: 4 },
+    ], "a", { x: 1, y: 0, w: 4, h: 4 }, "right", 20);
+    expect(out.find((i) => i.id === "a")!.x).toBe(1);
+    expect(out.find((i) => i.id === "b")!.x).toBe(5);
+  });
+  it("shoves a tile it meets leftwards when the mover comes from the right", () => {
+    const out = place([
+      { id: "a", x: 2, y: 0, w: 4, h: 4 },
+      { id: "b", x: 8, y: 0, w: 4, h: 4 },
+    ], "b", { x: 5, y: 0, w: 4, h: 4 }, "left", 20);
+    expect(out.find((i) => i.id === "b")!.x).toBe(5);
+    expect(out.find((i) => i.id === "a")!.x).toBe(1);
+  });
+  it("falls back to pushing down when there is no room at the side", () => {
+    const out = place([
+      { id: "a", x: 0, y: 0, w: 4, h: 4 },
+      { id: "b", x: 4, y: 0, w: 4, h: 4 },
+    ], "a", { x: 1, y: 0, w: 4, h: 4 }, "right", 8);
+    expect(out.find((i) => i.id === "b")!.y).toBe(4);
+  });
+  it("carries a sideways shove through the tiles behind", () => {
+    const out = place([
+      { id: "a", x: 0, y: 0, w: 4, h: 4 },
+      { id: "b", x: 4, y: 0, w: 4, h: 4 },
+      { id: "c", x: 8, y: 0, w: 4, h: 4 },
+    ], "a", { x: 1, y: 0, w: 4, h: 4 }, "right", 20);
+    expect(out.find((i) => i.id === "b")!.x).toBe(5);
+    expect(out.find((i) => i.id === "c")!.x).toBe(9);
+  });
 });
