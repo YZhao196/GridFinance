@@ -5,7 +5,7 @@ import { Banner, Button, Icon, IconButton, Menu, type MenuItem, Popout, PopBody,
 import { iconForName, type IconName } from "./icons";
 import { matchIndexes, shortDate } from "./format";
 import {
-  layoutHistory, undoLayout, active, activeId, alerts, anchor, boot, canvases, closeKind, editing, lens, openAssistant, openPop, openRef, page, period, popouts, railHidden, refresh, run, selectCanvas, selections,
+  layoutHistory, undoLayout, active, activeId, alerts, anchor, boot, canvases, closeKind, closePop, editing, lens, openAssistant, openPop, openRef, page, period, popouts, railHidden, refresh, run, selectCanvas, selections,
   setPeriod, setSelection, stepPeriod, toast, errorText, type Pop,
 } from "./state";
 
@@ -105,12 +105,14 @@ export function Header() {
         <>
           {sel && <span class="filter-chip">Filtered: {String(sel[1].anchor ? new Date(sel[1].anchor + "T12:00:00").toLocaleDateString("en-AU", { month: "long", year: "numeric" }) : sel[1].selected)}<button aria-label="Clear filter" title="Clear filter" onClick={clearFilters}><Icon name="close" size={12} /></button></span>}
           <IconButton icon="left" label="Previous period" onClick={() => stepPeriod(-1)} />
-          <button class="period-btn" title="Change period" aria-haspopup="menu" onClick={(e) => { const r = rect(e); setMenu({ x: r.x, y: r.bottom + 4, kind: "lens" }); }}>{period.value?.label ?? ""}</button>
+          <button class="period-btn" title="Change period" aria-haspopup="menu" data-menu-trigger="1"
+            onClick={(e) => { if (menu?.kind === "lens") { setMenu(null); return; } const r = rect(e); setMenu({ x: r.x, y: r.bottom + 4, kind: "lens" }); }}>{period.value?.label ?? ""}</button>
           <IconButton icon="right" label="Next period" onClick={() => stepPeriod(1)} />
           {editing.value && <IconButton icon="renew" label="Undo layout change (Ctrl+Z)" disabled={layoutHistory.value.undo === 0} onClick={undoLayout} />}
           <Bell />
           {editing.value && <Button kind="primary" onClick={() => (editing.value = false)}>Done</Button>}
-          <IconButton icon="more" label="Canvas menu" onClick={(e) => { const r = rect(e); setMenu({ x: r.right - 200, y: r.bottom + 4, kind: "canvas" }); }} />
+          <IconButton icon="more" label="Canvas menu" menuTrigger
+            onClick={(e) => { if (menu?.kind === "canvas") { setMenu(null); return; } const r = rect(e); setMenu({ x: r.right - 200, y: r.bottom + 4, kind: "canvas" }); }} />
         </>
       )}
       {!isCanvas && <Bell />}
@@ -139,8 +141,12 @@ export function Header() {
 export function Bell() {
   const n = alerts.value.count;
   return (
-    <button class="icon-btn bell-btn" id="bell" aria-label={n ? `Notifications, ${n} need attention` : "Notifications"} title="Notifications (Ctrl+.)"
-      onClick={(e) => openPop("notifications", {}, e.currentTarget as HTMLElement)}>
+    <button class="icon-btn bell-btn" id="bell" data-pop-trigger="1" aria-label={n ? `Notifications, ${n} need attention` : "Notifications"} title="Notifications (Ctrl+.)"
+      onClick={(e) => {
+        if (popouts.value.some((p) => p.kind === "notifications" && !p.closing)) { closeKind("notifications"); return; }
+        for (const p of popouts.value) if (p.kind !== "notifications") closePop(p.id);
+        openPop("notifications", {}, e.currentTarget as HTMLElement);
+      }}>
       <Icon name="bell" size={16} />{n > 0 && <span class="badge">{n > 9 ? "9+" : n}</span>}
     </button>
   );

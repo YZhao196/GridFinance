@@ -815,12 +815,13 @@ function AIChat({ h }: BodyProps) {
   return (
     <div class="col" style={{ gap: 10, flex: 1, minHeight: 0 }}>
       <div class="row" style={{ gap: 6 }}>
-        <button class="chat-model" onClick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setModelMenu({ x: r.left, y: r.bottom + 4 }); }} title="Model and effort">
+        <button class="chat-model" data-menu-trigger="1" title="Model and effort"
+          onClick={(e) => { if (modelMenu) { setModelMenu(null); return; } setMenu(null); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setModelMenu({ x: r.left, y: r.bottom + 4 }); }}>
           <span class="dot" style={{ background: "var(--purple)", width: 6, height: 6 }} /><span class="mono">{b.ai.model || "no model"}</span>
         </button>
         <ModeSeg />
         <span class="grow" />
-        <IconButton icon="more" label="Chat options" onClick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: r.right - 200, y: r.bottom + 4 }); }} />
+        <IconButton icon="more" label="Chat options" menuTrigger onClick={(e) => { if (menu) { setMenu(null); return; } setModelMenu(null); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: r.right - 200, y: r.bottom + 4 }); }} />
       </div>
       {modelMenu && <Menu at={modelMenu} onClose={() => setModelMenu(null)} items={[
         { label: `${b.ai.provider || "No provider"} · ${b.ai.model || "no model"}`, disabled: true },

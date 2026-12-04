@@ -11,8 +11,8 @@ export const Icon = ({ name, size = 20 }: { name: IconName; size?: 12 | 16 | 20 
   <span class={`ico ${size === 16 ? "s16" : size === 12 ? "s12" : ""}`} style={{ "--icon": `url(${ICONS[name]})` } as JSX.CSSProperties} aria-hidden="true" />
 );
 
-export const IconButton = ({ icon, label, onClick, disabled, size = 16, active }: { icon: IconName; label: string; onClick?: (e: MouseEvent) => void; disabled?: boolean; size?: 12 | 16 | 20; active?: boolean }) => (
-  <button class="icon-btn" aria-label={label} title={label} onClick={onClick as any} disabled={disabled} aria-pressed={active}>
+export const IconButton = ({ icon, label, onClick, disabled, size = 16, active, menuTrigger }: { icon: IconName; label: string; onClick?: (e: MouseEvent) => void; disabled?: boolean; size?: 12 | 16 | 20; active?: boolean; menuTrigger?: boolean }) => (
+  <button class="icon-btn" aria-label={label} title={label} onClick={onClick as any} disabled={disabled} aria-pressed={active} data-menu-trigger={menuTrigger ? "1" : undefined}>
     <Icon name={icon} size={size} />
   </button>
 );
@@ -155,7 +155,13 @@ export function Menu({ items, at, onClose }: { items: MenuItem[]; at: { x: numbe
     return () => window.removeEventListener("resize", place);
   }, []);
   useEffect(() => {
-    const away = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) onClose(); };
+    // A trigger is not "outside": it owns the toggle, so its click can close what it opened.
+    const away = (e: MouseEvent) => {
+      const target = e.target as Element | null;
+      if (ref.current?.contains(target as Node)) return;
+      if (target?.closest?.("[data-menu-trigger]")) return;
+      onClose();
+    };
     const t = setTimeout(() => document.addEventListener("mousedown", away), 0);
     return () => { clearTimeout(t); document.removeEventListener("mousedown", away); };
   }, []);
@@ -221,7 +227,9 @@ export function PopoutHost({ registry }: { registry: Record<string, (p: { pop: P
     const away = (e: MouseEvent) => {
       if (!popouts.value.length) return;
       const t = e.target as Element | null;
-      if (t?.closest(".pop, .menu, .palette, .dialog, .scrim")) return;
+      // A trigger owns its toggle, so its press must not dismiss the popout it opened.
+      const onTrigger = !!t && popouts.value.some((p) => !p.closing && p.trigger?.contains(t));
+      if (onTrigger || t?.closest(".pop, .menu, .palette, .dialog, .scrim, [data-pop-trigger]")) return;
       const top = popouts.value.filter((p) => !p.closing).pop();
       if (top) closePop(top.id);
     };

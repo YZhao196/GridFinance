@@ -75,7 +75,7 @@ export function TileCard({ placed, def, result, editing, dragging, resizing, sty
   const pad = w <= 6 ? 12 : w <= 10 ? 16 : w <= 14 ? 20 : 24;
   const cls = `tile ${LISTY.has(hook) ? "scroll" : ""} ${bands.compact ? "c" : ""} ${editing ? "editing" : ""} ${dragging ? "dragging" : ""} ${resizing ? "resizing" : ""} ${nofly ? "nofly" : ""}`;
   return (
-    <div class={cls} style={{ ...style, "--tp": `${pad}px` } as any} tabIndex={0} data-tile={hook} role="group" aria-label={def.name} onKeyDown={onKeyDown} onPointerDown={onGripDown}>
+    <div class={cls} style={{ ...style, "--tp": `${pad}px` } as any} tabIndex={0} data-tile={hook} role="group" aria-label={def.name} onKeyDown={onKeyDown}>
       {showHead && (
         <div class="tile-head" data-nodrag="0">
           <span class="name" title={def.name}>{def.name}</span>
@@ -104,7 +104,7 @@ export function TileCard({ placed, def, result, editing, dragging, resizing, sty
             </select>
           )}
           {headNote(hook, data, b.ai) && w >= 10 ? <span class="note">{headNote(hook, data, b.ai)}</span> : null}
-          <span class="grip" title="Drag to move" aria-hidden="true"><Icon name="draggable" size={16} /></span>
+          <span class="grip" title="Drag to move" onPointerDown={onGripDown}><Icon name="draggable" size={16} /></span>
           {editing && <IconButton icon="close" label={`Remove ${def.name}`} onClick={onRemove} />}
         </div>
       )}

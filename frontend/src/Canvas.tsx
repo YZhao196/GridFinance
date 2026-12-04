@@ -6,7 +6,7 @@ import { Banner, Button, Icon, IconButton, Popout, PopBody } from "./components/
 import { Spark, useSize } from "./components/charts";
 import { money } from "./format";
 import {
-  GAP, MARGIN_X, MARGIN_Y, PITCH, canvasHeight, colsFor, compact, hPx, place, wPx, xPx, yPx, type Item, type Push,
+  GAP, HEADROOM, MARGIN_X, MARGIN_Y, PITCH, canvasHeight, colsFor, compact, hPx, place, wPx, xPx, yPx, type Item, type Push,
 } from "./grid";
 import { active, anchor, boot, closePop, editing, lens, openPop, popouts, refresh, saveLayout, tileData, toast, type Pop } from "./state";
 import { TileCard } from "./tiles/Tile";
@@ -29,7 +29,7 @@ const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRigh
 
 export function Canvas() {
   const canvas = active.value;
-  const [ref, width] = useSize<HTMLDivElement>();
+  const [ref, width, viewH] = useSize<HTMLDivElement>();
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
   dragRef.current = drag;
@@ -48,6 +48,25 @@ export function Canvas() {
   // The mockup previews the settle: while a tile is dragged or resized, the tiles it will
   // displace animate to the slots they will occupy, instead of jumping on release.
   const preview = useMemo(() => (drag ? place(stored, drag.id, drag.now, dragPush(drag), cols) : null), [drag, stored, cols]);
+  // Room below the last tile: it grows as soon as a drag needs it, and it is only taken
+  // back once the surplus has been scrolled out of view, so whitespace never vanishes
+  // under the cursor.
+  const dragBottom = drag ? yPx(drag.now.y + drag.now.h) : 0;
+  const required = Math.max(canvasHeight(shown), dragBottom + HEADROOM, 480);
+  const [height, setHeight] = useState(required);
+  useEffect(() => {
+    if (required > height) { setHeight(required); return; }
+    if (required === height) return;
+    const sc = ref.current;
+    const shrink = () => {
+      if (sc && sc.scrollTop + sc.clientHeight > required) return;
+      setHeight(required);
+    };
+    shrink();
+    if (!sc) return;
+    sc.addEventListener("scroll", shrink, { passive: true });
+    return () => sc.removeEventListener("scroll", shrink);
+  }, [required, height, viewH]);
 
   const commit = (items: Item[]) => {
     if (!canvas) return;
@@ -179,7 +198,6 @@ export function Canvas() {
   };
 
   if (!canvas) return null;
-  const height = Math.max(canvasHeight(shown), 480);
   // One square dot per cell: the same 40px pitch both ways, so a tile step is exactly one
   // dot and every tile edge keeps the same 8px offset from the lattice. A wider window
   // adds dots rather than widening cells.
@@ -228,14 +246,6 @@ export function Canvas() {
                 handles={handle("se")} />
             );
           })}
-          {drag && width > 0 && (() => {
-            const land = preview?.find((i) => i.id === drag.id) ?? drag.now;
-            return (
-              <div class={`drop-ghost ${drag.dir === "move" ? "instant" : ""}`} style={{ left: xPx(land.x), top: yPx(land.y), width: wPx(land.w), height: hPx(land.h) }}>
-                <span class="ghost-label">{land.w} × {land.h}{drag.dir === "move" ? ` · col ${land.x + 1}, row ${land.y + 1}` : ""}</span>
-              </div>
-            );
-          })()}
         </div>
       </div>
       {canEdit && <Tray />}

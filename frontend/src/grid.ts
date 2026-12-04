@@ -34,11 +34,28 @@ export const overlaps = (a: Rect, b: Rect) =>
 /** The side the mover arrives from, which decides where the tiles it meets are pushed. */
 export type Push = "left" | "right" | "down";
 
+/** Trim a tile from the side the incoming tile is entering. False when it is already 1 wide. */
+function shrinkFrom(other: Item, edge: number, side: "left" | "right"): boolean {
+  if (side === "right") {
+    const right = other.x + other.w;
+    const x = Math.max(other.x, edge);
+    if (x === other.x || right - x < 1) return false;
+    other.x = x;
+    other.w = right - x;
+    return true;
+  }
+  const w = Math.min(other.w, edge - other.x);
+  if (w === other.w || w < 1) return false;
+  other.w = w;
+  return true;
+}
+
 /**
- * Place one item, push anything it now overlaps out of its way along `push`, then let
- * every tile fall upward into free space. A horizontal move shoves the tiles it meets
- * further along its own direction (and down at the canvas edge); a vertical move pushes
- * down, as the mockup's `settle()` does. `cols` bounds a sideways push.
+ * Place one item, make room for anything it now overlaps along `push`, then let the other
+ * tiles settle upward. The moved tile keeps the row it was dropped on, so it can be left
+ * lower than the tiles around it. A horizontal move trims the tiles it meets from the side
+ * it enters (falling back to a shove when they are already one dot wide); a vertical move
+ * pushes down. `cols` bounds a sideways shove.
  */
 export function place(items: Item[], id: string, rect: Rect, push: Push = "down", cols = Infinity): Item[] {
   const mover: Item = { ...items.find((i) => i.id === id)!, ...rect };
@@ -50,26 +67,30 @@ export function place(items: Item[], id: string, rect: Rect, push: Push = "down"
     while ((hit = placed.filter((p) => overlaps(p, other))).length && guard++ < 200) {
       if (push === "right") {
         const x = Math.max(...hit.map((p) => p.x + p.w));
+        if (shrinkFrom(other, x, "right")) continue;
         if (x + other.w <= cols) { other.x = x; continue; }
       } else if (push === "left") {
-        const x = Math.min(...hit.map((p) => p.x - other.w));
-        if (x >= 0) { other.x = x; continue; }
+        const edge = Math.min(...hit.map((p) => p.x));
+        if (shrinkFrom(other, edge, "left")) continue;
+        if (edge - other.w >= 0) { other.x = edge - other.w; continue; }
       }
       other.y = Math.max(...hit.map((p) => p.y + p.h));
     }
     placed.push(other);
   }
-  const byId = new Map(compact(placed, id).map((p) => [p.id, p]));
+  const byId = new Map(compact(placed, id, id).map((p) => [p.id, p]));
   return items.map((i) => byId.get(i.id) ?? i);
 }
 
-/** Gravity: every tile rises until it meets the top edge or another tile. */
-export function compact(items: Item[], anchorId?: string): Item[] {
+/** Gravity: every tile but `fixedId` rises until it meets the top edge or another tile. */
+export function compact(items: Item[], anchorId?: string, fixedId?: string): Item[] {
   const done: Item[] = [];
   const order = [...items].sort((a, b) => a.y - b.y || (a.id === anchorId ? -1 : b.id === anchorId ? 1 : 0));
   for (const tile of order) {
     const moved = { ...tile };
-    while (moved.y > 0 && !done.some((p) => overlaps(p, { ...moved, y: moved.y - 1 }))) moved.y--;
+    if (moved.id !== fixedId) {
+      while (moved.y > 0 && !done.some((p) => overlaps(p, { ...moved, y: moved.y - 1 }))) moved.y--;
+    }
     done.push(moved);
   }
   return done;

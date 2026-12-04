@@ -26,6 +26,8 @@ export interface Pop {
   props: any;
   closing?: boolean;
   anchor?: { x: number; y: number; w: number; h: number; el?: Element | null };
+  /** The control that opened it; pressing it again closes the popout. */
+  trigger?: Element | null;
 }
 export const popouts = signal<Pop[]>([]);
 export const toasts = signal<{ id: number; text: string; undo?: () => void | Promise<void> }[]>([]);
@@ -34,13 +36,33 @@ export const confirmation = signal<{ title: string; body: string; action: string
 export const active = computed(() => canvases.value.find((c) => c.id === activeId.value) ?? canvases.value[0] ?? null);
 
 let popId = 0;
+// The control a press landed on, so a row or button can toggle the popout it opened.
+let lastTrigger: Element | null = null;
+if (typeof document !== "undefined") {
+  const remember = (e: Event) => {
+    const t = e.target as Element | null;
+    lastTrigger = t?.closest?.("[data-pop-trigger], button, [role='row'], a") ?? t;
+  };
+  document.addEventListener("pointerdown", remember, true);
+  document.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") remember(e); }, true);
+}
+const triggerFor = (el?: Element | null) => {
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  const focused = active && active !== document.body && active !== document.documentElement ? active : null;
+  return (el ?? (lastTrigger?.isConnected ? lastTrigger : null) ?? focused) as Element | null;
+};
+
 export function openPop(kind: string, props: any = {}, anchorEl?: Element | null) {
   if (kind === "settings") { settingsSection.value = props?.section ?? settingsSection.value; page.value = "settings"; editing.value = false; return; }
+  const trigger = triggerFor(anchorEl);
+  // The trigger toggles: a second press closes the popout it already opened.
+  const open = popouts.value.find((p) => !p.closing && p.kind === kind && trigger && p.trigger === trigger);
+  if (open) { closePop(open.id); return; }
   const rect = anchorEl?.getBoundingClientRect();
   const anchor = rect ? { x: rect.x, y: rect.y, w: rect.width, h: rect.height, el: anchorEl ?? null } : undefined;
   // A kind opens once: asking again brings it to the front with the new props.
   const rest = popouts.value.filter((p) => p.kind !== kind);
-  popouts.value = [...rest, { id: ++popId, kind, props, anchor }];
+  popouts.value = [...rest, { id: ++popId, kind, props, anchor, trigger }];
 }
 /** Close with the mockup's 110ms fade-out; the popout leaves after it has finished. */
 const dismiss = (targets: Pop[]) => {

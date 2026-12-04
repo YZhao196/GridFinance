@@ -95,7 +95,7 @@ export function ChatPop({ pop }: { pop: Pop }) {
   return (
     <Popout title="Assistant" id={pop.id} side="right" width={560}
       actions={<><span class="label ell" style={{ maxWidth: 200 }}>{ai?.provider ? `${ai.provider} · ${ai.model || "no model"}` : "No provider"} · <Chip2 ok={ready}>{statusWord}</Chip2></span>
-        <IconButton icon="more" label="Assistant menu" onClick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: r.right - 200, y: r.bottom + 4 }); }} /></>}>
+        <IconButton icon="more" label="Assistant menu" menuTrigger onClick={(e) => { if (menu) { setMenu(null); return; } const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: r.right - 200, y: r.bottom + 4 }); }} /></>}>
       {menu && <Menu at={menu} onClose={() => setMenu(null)} items={[
         { label: "New chat", disabled: !msgs.length, reason: "No conversation yet", onClick: () => ask("Start a new chat?", "Clears this conversation. Changes already applied to your ledger stay.", "New chat", async () => { await api.del("/api/chat"); await load(); refresh(); toast("New chat"); }, true) },
         { label: "Copy conversation", disabled: !msgs.length, reason: "No conversation yet", onClick: copyAll },
