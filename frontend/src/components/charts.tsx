@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { signal } from "@preact/signals";
 import { clamp, money, shortDate, parseDay } from "../format";
+import { motionOff, revealIn } from "../motion";
 
 export const SERIES = ["var(--series-1)", "var(--series-2)", "var(--series-3)", "var(--series-4)", "var(--series-5)", "var(--series-6)", "var(--series-7)", "var(--series-8)"];
 
@@ -25,19 +26,14 @@ export function useSize<T extends HTMLElement>(): [{ current: T | null }, number
 }
 
 const path = (pts: number[][]) => pts.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
-const REVEAL_EASE = "cubic-bezier(0,0,0.38,0.9)";
 
 /** The mockup's reveal: a chart fades and lifts 4px when it appears or its data changes. */
 export function useReveal(ref: { current: HTMLElement | null }, key: string, ready: boolean) {
   const last = useRef("");
   useEffect(() => {
-    const el = ref.current;
-    if (!el || !ready || !el.animate) return;
-    if (document.body.classList.contains("no-anim")) return;
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    if (last.current === key) return;
+    if (!ready || motionOff() || last.current === key) return;
     last.current = key;
-    el.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }], { duration: 400, easing: REVEAL_EASE });
+    revealIn(ref.current);
   }, [key, ready]);
 }
 export const dataSig = (...parts: unknown[]) => parts.map(String).join("|");

@@ -645,8 +645,6 @@ input[type="range"] { accent-color: var(--primary); max-width: 420px; width: 100
 .pop { animation: gf-pop-in 240ms cubic-bezier(0,0,0.38,0.9); }
 @keyframes gf-pal-in { from { opacity: 0; translate: 0 -8px; } }
 .palette { animation: gf-pal-in 240ms cubic-bezier(0,0,0.38,0.9); }
-@keyframes gf-toast-in { from { opacity: 0; translate: 0 8px; } }
-.toast { animation: gf-toast-in 240ms cubic-bezier(0,0,0.38,0.9); }
 @keyframes gf-fade-in { from { opacity: 0; } }
 .scrim { animation: gf-fade-in 240ms cubic-bezier(0,0,0.38,0.9); }
 @keyframes gf-dialog-in { from { transform: scale(0.97); } }

@@ -5,6 +5,7 @@ import { renderMarkdown } from "../markdown";
 import { api } from "../api";
 import { boot, closePop, confirmation, errorText, popouts, refresh, run, toast, toasts, type Pop } from "../state";
 import { EM } from "../format";
+import { slideIn } from "../motion";
 
 export const Icon = ({ name, size = 20 }: { name: IconName; size?: 12 | 16 | 20 }) => (
   <span class={`ico ${size === 16 ? "s16" : size === 12 ? "s12" : ""}`} style={{ "--icon": `url(${ICONS[name]})` } as JSX.CSSProperties} aria-hidden="true" />
@@ -202,10 +203,16 @@ export function ConfirmHost() {
   );
 }
 
+function ToastItem({ t }: { t: { id: number; text: string; undo?: () => void | Promise<void> } }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => { slideIn(ref.current); }, []);
+  return (
+    <div class="toast row" ref={ref}>{t.text}{t.undo ? <button class="link-btn" style={{ color: "#0043ce", fontWeight: 600 }} onClick={async () => { toasts.value = toasts.value.filter((x) => x.id !== t.id); await t.undo!(); }}>Undo</button> : null}</div>
+  );
+}
+
 export const ToastHost = () => (
-  <div class="toasts" aria-live="polite">{toasts.value.map((t) => (
-    <div class="toast row" key={t.id}>{t.text}{t.undo ? <button class="link-btn" style={{ color: "#0043ce", fontWeight: 600 }} onClick={async () => { toasts.value = toasts.value.filter((x) => x.id !== t.id); await t.undo!(); }}>Undo</button> : null}</div>
-  ))}</div>
+  <div class="toasts" aria-live="polite">{toasts.value.map((t) => <ToastItem key={t.id} t={t} />)}</div>
 );
 
 export function PopoutHost({ registry }: { registry: Record<string, (p: { pop: Pop }) => JSX.Element | null> }) {

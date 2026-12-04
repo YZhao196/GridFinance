@@ -10,6 +10,7 @@ import {
 } from "./grid";
 import { active, anchor, boot, closePop, editing, lens, openPop, popouts, refresh, saveLayout, tileData, toast, type Pop } from "./state";
 import { TileCard } from "./tiles/Tile";
+import { fadeOut, popIn } from "./motion";
 
 type Dir = "move" | "se";
 interface Drag { id: string; dir: Dir; orig: Item; now: Item }
@@ -174,11 +175,7 @@ export function Canvas() {
       saveLayout(canvas.widgets.filter((w) => w.widget !== id).map((w) => ({ ...w, ...byId.get(w.widget)! })));
     };
     // The mockup fades a removed tile before the layout closes the gap.
-    const el = document.querySelector(`[data-tile="${id}"]`) as HTMLElement | null;
-    if (el?.animate && !document.body.classList.contains("no-anim")) {
-      const a = el.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "scale(0.96)" }], { duration: 110, easing: "cubic-bezier(0.2,0,1,0.9)", fill: "forwards" });
-      a.onfinish = go;
-    } else go();
+    fadeOut(document.querySelector(`[data-tile="${id}"]`) as HTMLElement | null, go);
   };
 
   if (!canvas) return null;
@@ -270,9 +267,7 @@ export function addTile(def: TileDef) {
   setTimeout(() => {
     const el = document.querySelector(`[data-tile="${def.hook}"]`) as HTMLElement | null;
     if (!el) return;
-    if (el.animate && !document.body.classList.contains("no-anim")) {
-      el.animate([{ opacity: 0, transform: "scale(0.96)" }, { opacity: 1, transform: "none" }], { duration: 240, easing: "cubic-bezier(0,0,0.38,0.9)" });
-    }
+    popIn(el);
     const r = el.getBoundingClientRect();
     if (r.bottom > window.innerHeight - 8 || r.top < 70) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, 120);

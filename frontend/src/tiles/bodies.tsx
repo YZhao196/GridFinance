@@ -7,6 +7,7 @@ import { Bars, Bullet, Diverging, Donut, Legend, LineChart, Spark, Stack, Timeli
 import { Banner, Button, Chip, DataGrid, Empty, Icon, IconButton, Markdown, Menu, ModeSeg, Proposals, Toggle, ask, type Col } from "../components/ui";
 import { EM, longDate, money, monthLabel, pct, shortDate, signClass, MINUS } from "../format";
 import { bandsFor, hPx } from "../grid";
+import { countTo } from "../motion";
 import { askAssistant, boot, closePop, errorText, openPop, openRef, page, refresh, run, selections, setPeriod, setSelection, setTileConfig, sheetFilter, toast, lens, anchor } from "../state";
 import { NotesEditor } from "../surfaces/Notes";
 
@@ -24,29 +25,15 @@ export interface BodyProps {
 const OUT = new Set(["outgoing_ledger", "spent", "upcoming_expenses", "ai_renewal_advisor"]);
 const figOf = (hook: string, d: WidgetData) => (d.value === null ? null : OUT.has(hook) && d.value > 0 ? -d.value : d.value);
 
-/** The mockup's 700ms ease-out count-up when a figure changes. */
+/** The mockup's 700ms ease-out count-up when a figure changes (anime.js). */
 function useCountUp(v: number | null): number | null {
   const [shown, setShown] = useState<number | null>(v);
   const display = useRef<number | null>(v);
   useEffect(() => {
     if (v === null) { setShown(null); display.current = null; return; }
-    if (document.body.classList.contains("no-anim") || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      setShown(v); display.current = v; return;
-    }
     const from = display.current;
     if (from === null || from === v) { setShown(v); display.current = v; return; }
-    let raf = 0;
-    const t0 = performance.now();
-    const step = (now: number) => {
-      const k = Math.min(1, (now - t0) / 700);
-      const e = 1 - Math.pow(1 - k, 3);
-      const next = k >= 1 ? v : from + (v - from) * e;
-      display.current = next;
-      setShown(next);
-      if (k < 1) raf = requestAnimationFrame(step);
-    };
-    raf = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(raf);
+    return countTo(from, v, (next) => { display.current = next; setShown(next); });
   }, [v]);
   return shown;
 }
