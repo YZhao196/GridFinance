@@ -234,9 +234,9 @@ function About() {
   return (
     <>
       <h3>About</h3>
-      <div class="card"><div><b>GridFinance</b> 0.2.0</div><div class="label">A local-first budgeting app. Your data stays on this computer.</div></div>
+      <div class="card"><div><b>GridFinance</b> {b.app_version}</div><div class="label">A local-first budgeting app. Your data stays on this computer.</div></div>
       <div class="card"><b>Data directory</b><Cmd c={b.data_dir} /></div>
-      <div class="card"><b>Documents</b><div class="label">README.md, BACKEND.md, FRONTEND.md, ASSISTANT_API.md and design-doc.md sit beside the app.</div></div>
+      <div class="card"><b>Documents</b><div class="label">README.md, CHANGELOG.md, BACKEND.md, FRONTEND.md, ASSISTANT_API.md and design-doc.md sit beside the app.</div></div>
     </>
   );
 }

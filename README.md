@@ -1,7 +1,9 @@
 # GridFinance
 
-A local-first personal budgeting backend: a recurring plan, a reconciled ledger, and the
-machinery that connects them to statements, live feeds and an AI assistant.
+[![CI](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml/badge.svg)](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml)
+
+A local-first personal budgeting app: a recurring plan, a reconciled ledger, and the
+dashboard that reads them. **Version 0.3.0 (beta); Windows.**
 
 **Run it:** `python -m finance_tool.webapp` opens the app in your browser (loopback only,
 no Node needed). Add `--demo` for a throwaway copy of the demo data. The frontend is
@@ -9,9 +11,10 @@ Preact + TypeScript in `frontend/`; `cd frontend && npm install && npm run build
 it into `finance_tool/static/`, and `npm run dev` serves it with hot reload against a
 running backend.
 
+- `CHANGELOG.md` — the release history.
 - `BACKEND.md` — the contract: store, engine, hooks, the AI features and the integration
   surfaces.
-- `FRONTEND.md` — the build handoff for the redesigned frontend: every surface, component,
+- `FRONTEND.md` — the specification the frontend was built from: every surface, component,
   state and acceptance criterion.
 - `ASSISTANT_API.md` — connecting an external personal assistant over MCP or HTTP.
 - `design-doc.md` — the product specification both derive from.
@@ -49,7 +52,9 @@ python -m pip install -e ".[all]"
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,158 tests in a few seconds.
+The suite is Qt-free and needs no display. It currently runs 1,208 tests in under a minute.
+CI (`.github/workflows/ci.yml`) runs it on Windows, then the frontend tests and build, and
+finally checks that the built frontend is committed and that a wheel ships a runnable app.
 
 ## Where data lives
 
@@ -187,3 +192,9 @@ you pass `--force`; force takes a backup of the database, secrets and profile fi
 - **The assistant can write only when allowed.** `Settings.ai_writes` gates every mutating
   tool, and a `before-ai` revision is taken before the first write.
 - **The HTTP API never writes** and binds to loopback only.
+
+## License
+
+Proprietary. Copyright © 2026 Yong Zhao. All rights reserved. This repository is not
+licensed for copying, modification or redistribution; no rights are granted by its
+publication.

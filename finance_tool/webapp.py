@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from finance_tool import paths
+from finance_tool import __version__, paths
 from finance_tool import query as sqlquery
 from finance_tool import tiles as customtiles
 from finance_tool.assistant import chat
@@ -216,6 +216,7 @@ class WebApp:
         status = factory.provider_status(store, secrets)
         sources = {name: bool(secrets.has(name)) for name in SECRET_KEYS}
         return {
+            "app_version": __version__,
             "today": self.today().isoformat(),
             "settings": _jsonable({k: getattr(store.settings, k) for k in SETTING_FIELDS}
                                   | {"anchor": store.settings.anchor}),

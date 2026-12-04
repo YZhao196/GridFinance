@@ -1,9 +1,8 @@
 """Pytest discovers the repo root from this file and puts it on ``sys.path``.
 
-The frontend was removed on 2026-10-08 to be redesigned, so there is no Qt here any more and
-no application object to build. What is left is the Qt-free half — ``store``, ``engine`` and
-``hooks`` — and its tests, which is why the whole suite now runs in a few seconds with no
-display and no window.
+The suite is headless: ``store``, ``engine`` and ``hooks`` are Qt-free, and the web app,
+the MCP server and the assistant bridges are tested through their routes and tools with
+fake providers. No display or window is needed.
 """
 
 import sys

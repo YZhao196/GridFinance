@@ -117,6 +117,7 @@ export interface Settings {
   onboarded: boolean;
 }
 export interface Bootstrap {
+  app_version: string;
   today: string;
   settings: Settings;
   canvases: Canvas[];

@@ -1,12 +1,14 @@
 # Frontend specification — build handoff
 
-**Status, 2026-11-25: handoff-ready. There is no frontend.** It was deleted on 2026-10-08
-to be redesigned. This is the specification for the one that replaces it: the interaction
-model, every surface, the component inventory, the build order and the acceptance criteria.
+**Status, 2026-12-04: implemented.** The Preact + TypeScript frontend lives in `frontend/`
+and is built into `finance_tool/static/`. This document remains the specification it was
+built against: the interaction model, every surface, the component inventory, the build
+order and the acceptance criteria.
 
-It is not a description of code that exists. It is what a new frontend must do, derived from
-three sources that do exist: `design-doc.md` (the product spec), `BACKEND.md` (the contract a
-frontend reads), and `hooks/library.py` (the 51 hook ids this frontend binds to).
+It is derived from `design-doc.md` (the product spec), `BACKEND.md` (the contract the
+frontend reads), and `hooks/library.py` (the hook ids the frontend binds to). Where the
+implementation and this document disagree, the interactive mockup and the shipped
+behaviour win.
 
 Read with `BACKEND.md` open. Where this document names a figure, the engine computes it —
 the frontend renders, it does not calculate. That is §1's law and the reason the numbers on
