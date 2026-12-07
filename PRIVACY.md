@@ -1,0 +1,102 @@
+# Privacy
+
+_Last updated: 7 December 2026 · applies to GridFinance 0.3.2_
+
+GridFinance is a local-first desktop budgeting tool. It does not operate a server, an
+account system, analytics or telemetry. The developer receives no ledger, statement or
+usage data from your copy of the app.
+
+## What is stored, and where
+
+Everything the app stores lives in its `data/` folder:
+
+- `store.db` — accounts, transactions, plan items, categorisations, notes and settings.
+- `statements/` — the statement files you import, and files already read.
+- `exports/` and `profile.md` — generated summaries and the assistant's profile notes.
+- `secrets.json` — API keys and the PIN hash, encrypted with Windows DPAPI on Windows.
+- `backups/` — revision snapshots taken before migrations, restores and assistant writes.
+
+The folder is beside the executable in the installed app, beside the repository when run
+from source, and in `%LOCALAPPDATA%\GridFinance\data` (or the platform equivalent) for a
+wheel install. The About panel shows the exact path. If that path is inside OneDrive,
+Dropbox or Google Drive, the app warns you: that service may upload the database,
+statements and exports.
+
+## The desktop window
+
+GridFinance renders its interface in a native window using Microsoft Edge WebView2. The
+web engine is a Microsoft component and Microsoft's terms and privacy statement apply to
+it; GridFinance does not enable web analytics or remote content. The UI and API are served
+from loopback on this computer, and the app's token is kept in the window's session only.
+
+## External AI providers
+
+The assistant only contacts a provider you configure. With **Ollama** selected, requests
+stay on the machine running Ollama. With Anthropic, OpenAI, DeepSeek, OpenRouter or a
+custom OpenAI-compatible endpoint, the request leaves this computer and is handled under
+that provider's terms and privacy policy.
+
+A request can include:
+
+- account names, balances and the currency;
+- recent income, spending, net figures and category totals;
+- the merchant and description of transactions the assistant searches;
+- rows returned by the assistant's read-only SQL queries;
+- the conversation text and the assistant profile notes.
+
+The API key is sent to that provider as an authentication header. It is never included in
+exports or logs. The assistant panel repeats this disclosure before you configure a
+provider.
+
+## Redbark and bank feeds
+
+If you enable bank sync, the app sends your Redbark API key to `api.redbark.com` and
+receives accounts and transactions from it. Redbark is a separate third-party Consumer
+Data Right data intermediary; its own privacy policy, consent flow and security terms
+apply to that exchange. GridFinance never receives or stores your internet-banking
+password and cannot move money.
+
+## What the app does not do
+
+- No analytics, crash reporting, advertising or telemetry.
+- No account registration and no developer-operated cloud.
+- No sale or sharing of personal information by the developer (the developer has none).
+- No collection from children.
+
+## Your controls
+
+- **See the data:** Settings → About shows the data directory; files are ordinary local
+  files.
+- **Export:** Settings → Data exports the ledger as JSON and summaries as files.
+- **Delete:** close the app and delete its `data/` folder. Delete individual statements
+  through the import history or the folder.
+- **Credentials:** remove individual keys in Settings → Assistant / Feeds / Security, or
+  use **Clear all secrets**.
+- **Network:** leave the AI provider empty and bank sync off to keep the app entirely
+  local; block outbound traffic for the executable if you want a hard guarantee.
+- **PIN and bridges:** the assistant and read APIs only run when you start them, require a
+  PIN, and lock after repeated failures.
+
+## Security
+
+On Windows, API keys and the PIN hash are encrypted with DPAPI under your Windows account;
+copying `secrets.json` to another account leaves it undecryptable. The PIN is salted and
+hashed with PBKDF2. The web UI is only usable from the launch URL, which carries a
+per-launch token. On macOS/Linux development installs, secrets use a clearly marked
+`plain:` fallback because no platform key store is bound; do not use that mode for real
+credentials.
+
+Back up `data/` if you care about the ledger. The developer cannot recover a lost,
+corrupted or encrypted-away data folder.
+
+## Australian Privacy Act and GDPR
+
+The developer does not collect personal information through the app. If you use an
+external AI provider or Redbark, those organisations process the request under their own
+privacy policies and may transfer data outside Australia. If you distribute GridFinance
+to other people, you are responsible for the notices and consents that apply to your
+distribution. This document describes the app's behaviour; it is not legal advice.
+
+## Contact
+
+Privacy questions: open an issue at <https://github.com/YZhao196/GridFinance>.

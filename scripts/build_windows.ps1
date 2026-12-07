@@ -37,6 +37,8 @@ if (-not (Test-Path $py)) {
 }
 & $py -m pip install -q -e ".[all]" pyinstaller pillow
 if ($LASTEXITCODE -ne 0) { throw "Could not prepare the build environment." }
+& $py -c "import anthropic, openai, pdfplumber, mcp, webview"
+if ($LASTEXITCODE -ne 0) { throw "The [all] extras did not install; refusing to build an app without them." }
 
 & $py scripts/make_icon.py
 & $py scripts/version_info.py $Version

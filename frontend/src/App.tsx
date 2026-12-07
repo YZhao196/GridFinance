@@ -3,9 +3,9 @@ import { api } from "./api";
 import { AddWidget, Canvas } from "./Canvas";
 import { Banner, Button, ConfirmHost, PopoutHost, ToastHost } from "./components/ui";
 import { TipHost } from "./components/charts";
-import { Header, Notifications, Palette, Rail, Teach, paletteOpen, renaming } from "./Shell";
+import { Notifications, PageHead, Palette, Rail, Teach, Topbar, paletteOpen, railCollapsed, renaming } from "./Shell";
 import {
-  activeId, boot, closePop, editing, fatal, init, loading, loadTiles, openAssistant, openPop, page, popouts, railHidden, redoLayout, refresh, selections, setSelection, toast, errorText, undoLayout,
+  activeId, boot, closePop, editing, fatal, init, loading, loadTiles, openAssistant, openPop, page, popouts, redoLayout, refresh, selections, setSelection, toast, errorText, undoLayout,
 } from "./state";
 import { ChatPop } from "./surfaces/Chat";
 import { EditorPop, ListPop, PeekPop, RangePop, SuggestionsPop } from "./surfaces/Editor";
@@ -29,7 +29,6 @@ function useKeyboard() {
       if (ctrl && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); popouts.value = []; paletteOpen.value = "commands"; return; }
       if (ctrl && !e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); popouts.value = []; paletteOpen.value = "search"; return; }
       if (ctrl && !e.shiftKey && e.key.toLowerCase() === "e") { e.preventDefault(); if (page.value === "canvas") editing.value = !editing.value; return; }
-      if (ctrl && e.key === "\\") { e.preventDefault(); railHidden.value = !railHidden.value; return; }
       if (ctrl && e.key === ".") { e.preventDefault(); const bell = document.getElementById("bell"); bell?.focus(); bell?.click(); return; }
       if (ctrl && e.shiftKey && e.key.toLowerCase() === "c") { e.preventDefault(); openAssistant(); return; }
       if (ctrl && !typing && page.value === "canvas" && editing.value && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redoLayout() : undoLayout(); return; }
@@ -87,24 +86,27 @@ export function App() {
   useInboxPoll();
   useEffect(() => { document.body.classList.toggle("no-anim", boot.value?.settings.animate === false); }, [boot.value?.settings.animate]);
 
-  if (loading.value) return <div class="shell" style={{ alignItems: "center", justifyContent: "center" }}><span class="spin" /></div>;
+  if (loading.value) return <div class="boot"><span class="spin" /></div>;
   if (fatal.value) return (
-    <div class="shell" style={{ alignItems: "center", justifyContent: "center", padding: 24 }}>
+    <div class="boot">
       <div class="col" style={{ maxWidth: 480 }}><Banner kind="err">{fatal.value}</Banner><div><Button onClick={() => { loading.value = true; init(); }}>Try again</Button></div></div>
     </div>
   );
   const p = page.value;
   return (
-    <div class="shell">
+    <div class={`shell ${railCollapsed.value ? "rail-collapsed" : ""}`}>
       <Rail />
-      <div class="main">
-        <Header />
-        {boot.value?.read_only && <div style={{ padding: "8px 32px" }}><Banner kind="warn">Another window has the store open. Nothing is written from this window.</Banner></div>}
-        {p === "canvas" && <><Teach /><Canvas key={activeId.value} /></>}
-        {p === "sheets" && <SheetsPage />}
-        {p === "pending" && <PendingPage />}
-        {p === "settings" && <SettingsPage />}
-      </div>
+      <main class="main">
+        <Topbar />
+        <PageHead />
+        {boot.value?.read_only && <div class="page-banner"><Banner kind="warn">Another window has the store open. Nothing is written from this window.</Banner></div>}
+        <div class="page-body">
+          {p === "canvas" && <><Teach /><Canvas key={activeId.value} /></>}
+          {p === "sheets" && <SheetsPage />}
+          {p === "pending" && <PendingPage />}
+          {p === "settings" && <SettingsPage />}
+        </div>
+      </main>
       <PopoutHost registry={REGISTRY as any} />
       <Palette />
       <ConfirmHost />

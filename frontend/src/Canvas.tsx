@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Placed, TileResult } from "./api";
 import { api } from "./api";
 import { CATALOGUE, CATEGORIES, defFor, type TileDef } from "./catalogue";
-import { Banner, Button, Icon, IconButton, Popout, PopBody } from "./components/ui";
+import { Banner, Button, Icon, Popout, PopBody } from "./components/ui";
 import { Spark, useSize } from "./components/charts";
 import { money } from "./format";
 import {
@@ -201,7 +201,7 @@ export function Canvas() {
   // One square dot per cell: the same 40px pitch both ways, so a tile step is exactly one
   // dot and every tile edge keeps the same 8px offset from the lattice. A wider window
   // adds dots rather than widening cells.
-  const dotColor = canEdit || drag ? "#6f6f6f" : "#3d3d3d";
+  const dotColor = canEdit || drag ? "#383838" : "#232323";
   const canvasW = Math.max(width, 2 * MARGIN_X + cols * PITCH - GAP);
   const canvasStyle = {
     width: canvasW,
@@ -220,7 +220,7 @@ export function Canvas() {
           {width > 0 && canvas.widgets.length === 0 && (
             <div style={{ position: "absolute", inset: 0, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", textAlign: "center", padding: 24, pointerEvents: "none" }}>
               <div style={{ fontWeight: 600, marginBottom: 4 }}>This canvas has no tiles</div>
-              <div class="sec" style={{ maxWidth: 420 }}>Press Ctrl+E to edit the layout, then pick tiles from the tray to place them. Drag to move, drag the bottom-right corner to resize.</div>
+              <div class="sec" style={{ maxWidth: 420 }}>Press Ctrl+E to edit the layout, then use Add widget to place tiles. Drag to move, drag the bottom-right corner to resize.</div>
             </div>
           )}
           {width > 0 && canvas.widgets.map((p) => {
@@ -237,7 +237,7 @@ export function Canvas() {
             const w = at.w;
             const h = at.h;
             const cell = { ...p, x: at.x, y: at.y, w: at.w, h: at.h };
-            const handle = (dir: Dir) => <div class={`handle ${dir}`} key={dir} onPointerDown={(e) => begin(e, p.widget, dir)} aria-hidden="true" />;
+            const handle = (dir: Dir) => <div class={`handle ${dir}`} key={dir} title={dir === "se" ? "Drag to resize" : undefined} onPointerDown={(e) => begin(e, p.widget, dir)} aria-hidden="true" />;
             return (
               <TileCard key={p.widget} placed={cell} def={def} result={tileData.value[p.widget]} editing={canEdit} dragging={!!moving}
                 resizing={!!activeDrag && !moving} nofly={!!moving}
@@ -248,7 +248,6 @@ export function Canvas() {
           })}
         </div>
       </div>
-      {canEdit && <Tray />}
     </>
   );
 }
@@ -281,36 +280,6 @@ export function addTile(def: TileDef) {
     const r = el.getBoundingClientRect();
     if (r.bottom > window.innerHeight - 8 || r.top < 70) el.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, 120);
-}
-
-function Tray() {
-  const { all } = useCatalogue();
-  const [collapsed, setCollapsed] = useState(false);
-  return (
-    <div class={`tray ${collapsed ? "collapsed" : ""}`} role="region" aria-label="Tile tray">
-      <div class="tray-top">
-        <b>Tiles</b>
-        <span class="grow">Click a tile to place it at the bottom. Drag any tile to move it, drag its bottom-right corner to resize. Arrows move the focused tile, Shift + arrows resize it.</span>
-        <IconButton icon={collapsed ? "up" : "down"} label={collapsed ? "Expand tray" : "Collapse tray"} onClick={() => setCollapsed(!collapsed)} />
-      </div>
-      {!collapsed && (
-        <div class="tray-groups">
-          {CATEGORIES.map((cat) => {
-            const items = all.filter((d) => d.category === cat);
-            if (!items.length) return null;
-            return (
-              <div class="tray-group" key={cat}>
-                <span class="label">{cat}</span>
-                <div class="tray-items" style={{ flexWrap: "wrap" }}>
-                  {items.map((d) => <button class="tray-tile" key={d.hook} disabled={d.placed} title={d.placed ? "On this canvas" : `Add ${d.name}`} onClick={() => addTile(d)}>{d.name}</button>)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
 }
 
 /** A miniature of the widget's real data: sparkline, rows or figure. */

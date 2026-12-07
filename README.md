@@ -5,11 +5,19 @@
 A local-first personal budgeting app: a recurring plan, a reconciled ledger, and the
 dashboard that reads them. **Version 0.3.2 (beta); Windows.**
 
-**Run it:** `python -m finance_tool.webapp` opens the app in your browser (loopback only,
-no Node needed). Add `--demo` for a throwaway copy of the demo data. The frontend is
-Preact + TypeScript in `frontend/`; `cd frontend && npm install && npm run build` writes
-it into `finance_tool/static/`, and `npm run dev` serves it with hot reload against a
-running backend.
+**Run it:** the packaged Windows app opens a native WebView2 window — GridFinance is a
+desktop program, not a website. `scripts/desktop.py` starts the loopback API and embeds the
+built frontend in that window; closing it stops the server. Add `--demo` for a throwaway
+copy of the demo data.
+
+For development only, `python -m finance_tool.webapp` serves the same app at a loopback URL
+and opens your browser. The frontend is Preact + TypeScript in `frontend/`;
+`cd frontend && npm install && npm run build` writes it into `finance_tool/static/`.
+
+For hot reload, run the backend and Vite separately. The backend prints its launch URL;
+copy the `#token=…` fragment onto the Vite URL, e.g.
+`http://localhost:5173/#token=<same token>`. The token is kept in that tab only. A window
+opened without it is refused with “not authorised”.
 
 - `CHANGELOG.md` — the release history.
 - `BACKEND.md` — the contract: store, engine, hooks, the AI features and the integration
@@ -30,8 +38,10 @@ running backend.
 ## Requirements
 
 - **Python 3.11 or newer** (3.11, 3.12 and 3.13 are tested).
-- **Windows** for credential encryption (DPAPI). On another platform, secrets are stored
-  with a `plain:` prefix for development and are not protected.
+- **Windows** for the desktop app and credential encryption (DPAPI). The window uses
+  Microsoft Edge WebView2 (included with Windows 11; Windows 10 needs the Evergreen
+  runtime). On another platform, secrets use a clearly marked `plain:` development
+  fallback and are not protected; do not use it for real API keys.
 - The core has **no third-party dependencies**. Optional extras add PDF parsing, the LLM
   SDKs and the MCP server.
 
@@ -52,6 +62,7 @@ python -m pip install -e ".[all]"
 | `ingest` | `pdfplumber` | CSV, OFX and CAMT.053 still import; a PDF reports the missing extra |
 | `ai` | `anthropic`, `openai` | no assistant or LLM categorisation; the reason is shown |
 | `mcp` | `mcp` | the MCP server does not start; everything else works |
+| `desktop` | `pywebview` | the native window entry point is unavailable; the browser dev run still works |
 | `dev` | `pytest` | — |
 
 ## Windows app and installer
@@ -66,8 +77,12 @@ scoop install extras/inno-setup osslsigncode
 
 Outputs are `dist\GridFinance\` (the app, Python included), `dist\GridFinance-<version>-setup.exe`
 and `dist\SHA256SUMS.txt`. The installer needs no administrator rights, adds a Start Menu
-shortcut, keeps `data\` beside the executable, and its uninstaller removes only the program
-— your ledger and keys stay. Signed by default with a development certificate; see
+shortcut, opens the app in a native WebView2 window, keeps `data\` beside the executable,
+and its uninstaller removes only the program — your ledger and keys stay. It also installs
+`PRIVACY.md`, `TERMS.md`, `THIRD_PARTY_NOTICES.md` and the `licenses/` folder.
+
+With no certificate the build signs with a local self-signed development certificate
+(Authenticode, but not trusted by Windows on another machine); see
 [Signing](#signing) for what Windows will and will not trust.
 
 ### Signing
@@ -105,7 +120,7 @@ reputation; signing removes “Unknown publisher”, not every warning on day on
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,208 tests in under a minute.
+The suite is Qt-free and needs no display. It currently runs 1,227 tests in under a minute.
 CI (`.github/workflows/ci.yml`) runs it on Windows, then the frontend tests and build, and
 finally checks that the built frontend is committed and that a wheel ships a runnable app.
 
@@ -114,7 +129,11 @@ finally checks that the built frontend is committed and that a wheel ships a run
 Everything is under `data/`: beside the checkout when run from source, beside the
 executable in the built app, and in `%LOCALAPPDATA%\GridFinance\data` (or the platform
 equivalent) when installed from a wheel — never inside `site-packages`, which an upgrade
-owns.
+owns. Set `GRIDFINANCE_DATA_DIR` to choose another folder.
+
+When the data folder sits inside OneDrive, Dropbox or Google Drive, Settings → About warns
+you: the sync service may upload the database, statements and exports. Installed builds
+live under LocalAppData and are not synced.
 
 ```
 data/
@@ -158,6 +177,12 @@ A custom endpoint is any OpenAI-compatible gateway — Groq, Together, vLLM, LM 
 company proxy. Set the base URL (for example `https://api.groq.com/openai/v1`), paste the
 key and pick a model from *List models* or type it.
 
+**What leaves the machine.** With an external provider, requests include account names
+and balances, recent income and spending, categories, merchants and any ledger rows the
+assistant reads. Ollama keeps requests local. Provider privacy terms apply. AI output can
+be wrong; GridFinance is not financial advice. The full data flow is in
+[PRIVACY.md](PRIVACY.md).
+
 ### Local models with Ollama
 
 Ollama is a first-class provider: no key, no cloud call. Install Ollama, pull a
@@ -197,8 +222,8 @@ python -m finance_tool.httpapi
 ```
 
 The CDR-shaped API on `127.0.0.1:8000`: read-only accounts, balances and transactions for a
-local tool. **Without a PIN it serves unauthenticated on loopback** — fine for a quick local
-read, not for a shared machine.
+local tool. **A PIN is required** — it refuses to start without one, and five wrong
+attempts lock it for five minutes.
 
 ```powershell
 python -m finance_tool.assistant_api
@@ -216,14 +241,14 @@ than MCP. **A PIN is required** — it refuses to start without one.
 | `POST /query` `{"sql":"SELECT …","limit":200}` | Columns and rows, read-only |
 | `POST /ask` `{"message":"…","context":"…"}` | The finance assistant's reply and tools used |
 
-Authenticate with `Authorization: Bearer <PIN>` or `X-PIN: <PIN>`.
+Authenticate with `Authorization: Bearer <PIN>` or `X-PIN: <PIN>`. PINs are 8–32 digits.
 
 ```powershell
-curl.exe -s -H "X-PIN: 1234" http://127.0.0.1:8765/context
+curl.exe -s -H "X-PIN: <your PIN>" http://127.0.0.1:8765/context
 ```
 
 ```powershell
-curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: 1234" -d '{"message":"How much did I spend on groceries last month?"}' http://127.0.0.1:8765/ask
+curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: <your PIN>" -d '{"message":"How much did I spend on groceries last month?"}' http://127.0.0.1:8765/ask
 ```
 
 `/ask` uses the assistant's configured provider and its own tools; anything it writes is
@@ -252,17 +277,42 @@ you pass `--force`; force takes a backup of the database, secrets and profile fi
 
 - **No banking write access.** There is no credential or code path that can move money;
   feeds are read-only and statements are files.
-- **Statement data and keys stay on this machine**, except for requests you explicitly
-  configure: the feed provider you choose, and the LLM provider you choose. Nothing else
-  is uploaded.
-- **Keys are DPAPI-encrypted** and never written to settings, exports or logs. A key copied
-  from another Windows account reads as absent.
-- **The assistant can write only when allowed.** `Settings.ai_writes` gates every mutating
-  tool, and a `before-ai` revision is taken before the first write.
-- **The HTTP API never writes** and binds to loopback only.
+- **The app is local-first, not local-only.** Ledger and statement files stay on this
+  machine. The only outbound requests are the ones you configure: Redbark (if bank sync is
+  on) and the AI provider you choose. The web UI, the assistant bridge and the read API
+  are loopback-only.
+- **The web API needs a fresh launch token.** The launcher puts a per-launch token in the
+  URL fragment; API requests without it are refused, so another local process cannot drive
+  the write-capable API just by finding the port.
+- **PINs are hardened.** 8–32 digits, salted PBKDF2, five failed attempts → five-minute
+  lockout. Both bridges refuse to start without one.
+- **Keys are DPAPI-encrypted** and never written to settings, exports or logs. A key that
+  cannot be decrypted is reported, not treated as absent. On macOS/Linux development
+  installs the fallback is explicit base64 and should not hold real keys.
+- **The assistant is read-only by default.** `ai_writes` starts off and `ai_confirm` starts
+  on; a `before-ai` revision is taken before the first write, and every write is audited.
+  Disabled tools are rejected inside `execute_tool`, not just hidden from the chat UI.
+- **Untrusted text is treated as data.** Transaction descriptions, notes, profiles and
+  tool results are framed as untrusted in the system prompt, and regex rules that could
+  backtrack catastrophically are refused.
+- **The HTTP read API never writes** and binds to loopback only.
+
+## Privacy and legal
+
+- [PRIVACY.md](PRIVACY.md) — what is stored locally, what external providers receive, and
+  your controls.
+- [TERMS.md](TERMS.md) — the end-user licence, AI and no-financial-advice terms, and
+  Australian Consumer Law wording.
+- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — every bundled component and its
+  licence; full texts in [`licenses/`](licenses/).
+
+GridFinance is a budgeting tool, not a financial adviser. Figures, forecasts and AI output
+may be wrong; verify before acting.
 
 ## License
 
-Proprietary. Copyright © 2026 Yong Zhao. All rights reserved. This repository is not
-licensed for copying, modification or redistribution; no rights are granted by its
-publication.
+The compiled application is licensed under [TERMS.md](TERMS.md). The source code is
+proprietary: copyright © 2026 Yong Zhao, all rights reserved. This repository is not
+licensed for copying, modification or redistribution of its source; no source rights are
+granted by its publication. Third-party components remain under the licences listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

@@ -493,9 +493,9 @@ class Settings:
     ai_model: str = ""
     ai_effort: str = ""
     ai_base_url: str = ""
-    ai_writes: bool = True
+    ai_writes: bool = False
     # Ask first: a write the assistant wants to make waits for the user's approval.
-    ai_confirm: bool = False
+    ai_confirm: bool = True
     # Tools the user has switched off in the assistant's Tools panel.
     ai_tools_off: list[str] = field(default_factory=list)
     review_threshold: float = 0.6

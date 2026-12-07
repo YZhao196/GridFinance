@@ -8,10 +8,13 @@ hash gates the whole surface.
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import secrets
 import sqlite3
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,8 +36,63 @@ ACCOUNT_TYPES = {
 NOT_FOUND = "urn:au-cds:error:cds-all:Resource/NotFound"
 
 
+PIN_ITERATIONS = 240_000
+
+
 def hash_pin(pin: str) -> str:
-    return hashlib.sha256(str(pin).encode("utf-8")).hexdigest()
+    """Hash a PIN with a random salt and PBKDF2; never store a raw digest."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac("sha256", str(pin).encode("utf-8"), salt, PIN_ITERATIONS)
+    return "pbkdf2-sha256${}${}${}".format(
+        PIN_ITERATIONS,
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(digest).decode("ascii"),
+    )
+
+
+def verify_pin(pin: str, stored: str | None) -> bool:
+    """Check a PIN against a current PBKDF2 hash or a legacy unsalted SHA-256 hash."""
+    if not stored:
+        return False
+    if stored.startswith("pbkdf2-sha256$"):
+        try:
+            _, iterations, salt_b64, digest_b64 = stored.split("$", 3)
+            salt = base64.b64decode(salt_b64)
+            expected = base64.b64decode(digest_b64)
+            actual = hashlib.pbkdf2_hmac("sha256", str(pin).encode("utf-8"),
+                                         salt, int(iterations))
+        except (ValueError, TypeError):
+            return False
+        return hmac.compare_digest(actual, expected)
+    # Files written before the salted format keep working until the PIN is changed.
+    legacy = hashlib.sha256(str(pin).encode("utf-8")).hexdigest()
+    return hmac.compare_digest(legacy, stored)
+
+
+@dataclass
+class PinLimiter:
+    """A small in-memory lockout so a short PIN cannot be guessed over loopback."""
+
+    max_failures: int = 5
+    window: float = 300.0
+    lock_for: float = 300.0
+    now: Callable[[], float] = time.monotonic
+    failures: list[float] = field(default_factory=list)
+    locked_until: float = 0.0
+
+    def locked(self) -> bool:
+        return self.now() < self.locked_until
+
+    def record(self, ok: bool) -> None:
+        if ok:
+            self.failures.clear()
+            self.locked_until = 0.0
+            return
+        moment = self.now()
+        self.failures = [at for at in self.failures if moment - at < self.window]
+        self.failures.append(moment)
+        if len(self.failures) >= self.max_failures:
+            self.locked_until = moment + self.lock_for
 
 
 def _account_id(account) -> str:
@@ -79,6 +137,7 @@ class Api:
     store_loader: Callable[[], Store] = field(
         default_factory=lambda: (lambda: Store.load(paths.DATA_DIR, create=False)))
     pin_hash: str | None = None
+    limiter: PinLimiter = field(default_factory=PinLimiter)
 
     def get(self, path: str, headers: dict[str, str]) -> tuple[int, dict]:
         parts = urlsplit(path)
@@ -86,6 +145,9 @@ class Api:
         if route == "/health":
             return 200, {"status": "ok"}
 
+        if self.pin_hash and self.limiter.locked():
+            return 429, {"errors": [{"code": "too-many-attempts",
+                                     "title": "Too many PIN attempts; try again later."}]}
         if not self._authorised(headers):
             return 401, {"errors": [{"code": "unauthorised", "title": "Unauthorised"}]}
 
@@ -120,7 +182,9 @@ class Api:
         if authorization.lower().startswith("bearer "):
             token = authorization[7:].strip()
         token = token or lower.get("x-pin", "")
-        return secrets.compare_digest(hash_pin(token), self.pin_hash)
+        ok = verify_pin(token, self.pin_hash)
+        self.limiter.record(ok)
+        return ok
 
     def _route(self, store: Store, route: str, query: dict[str, list[str]]):
         if route == "/cds-au/v1/discovery/status":
@@ -210,6 +274,7 @@ def _iso(value: str | None) -> date | None:
 
 class _Handler(BaseHTTPRequestHandler):
     api: Api
+    timeout = 15
 
     def do_GET(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler's name
         status, payload = self.api.get(self.path, dict(self.headers))
@@ -231,6 +296,8 @@ def make_server(api: Api, *, host: str = "127.0.0.1", port: int = 0):
 
 def serve(*, data_dir: Path | None = None, pin_hash: str | None = None,
           host: str = "127.0.0.1", port: int = 8000) -> None:
+    if not pin_hash:
+        raise ValueError("the read API needs a PIN; set one in GridFinance first")
     directory = Path(data_dir) if data_dir is not None else paths.DATA_DIR
     api = Api(store_loader=lambda: Store.load(directory, create=False), pin_hash=pin_hash)
     server = make_server(api, host=host, port=port)
@@ -242,6 +309,11 @@ def serve(*, data_dir: Path | None = None, pin_hash: str | None = None,
 
 def main() -> None:
     secrets = load_secrets()
+    if "app_pin_hash" in secrets.broken:
+        raise SystemExit("the stored PIN could not be decrypted on this account; "
+                         "reset it in GridFinance before starting the read API")
+    if not secrets.app_pin_hash:
+        raise SystemExit("set a PIN in GridFinance before starting the read API")
     serve(pin_hash=secrets.app_pin_hash)
 
 

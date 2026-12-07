@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import stat
@@ -151,3 +152,19 @@ def test_removed_feed_credentials_are_dropped_on_the_next_save(tmp_path):
     assert loaded.extra == {}
     assert "simplefin_access_url" not in stored
     assert "feed_banksync" not in stored
+
+
+def test_an_undecryptable_value_is_reported_not_treated_as_absent():
+    loaded = Secrets.from_dict({"llm_openai": "dpapi:AAAA"})
+
+    assert loaded.llm_openai is None
+    assert "llm_openai" in loaded.broken
+    assert loaded.has("llm_openai") is False
+
+
+def test_a_plaintext_fallback_is_reported():
+    stored = "plain:" + base64.b64encode(b"dev-key").decode("ascii")
+    loaded = Secrets.from_dict({"llm_openai": stored})
+
+    assert loaded.llm_openai == "dev-key"
+    assert "llm_openai" in loaded.plaintext

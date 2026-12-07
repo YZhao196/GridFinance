@@ -121,6 +121,34 @@ def _normalise(text: str | None) -> str:
     return " ".join(str(text or "").split()).casefold()
 
 
+MAX_REGEX = 200
+_NESTED_QUANTIFIER = re.compile(r"\((?:[^()\\]|\\.)*[+*?{](?:[^()\\]|\\.)*\)\s*[+*{?]")
+_QUANTIFIED_ALTERNATION = re.compile(r"\([^)]*\|[^)]*\)\s*[+*{?]")
+_BACKREFERENCE = re.compile(r"\\[1-9]")
+
+
+def is_safe_regex(pattern: str) -> bool:
+    """Reject the shapes that make a backtracking engine hang (§ rule editors).
+
+    Deliberately conservative: a rule that could take exponential time is refused when
+    written, and a legacy rule that already contains one is treated as no match rather
+    than run. Plain groups, anchors, character classes and alternation outside a
+    quantifier remain available.
+    """
+    text = (pattern or "").strip()
+    if not text or len(text) > MAX_REGEX:
+        return False
+    if _BACKREFERENCE.search(text):
+        return False
+    if _NESTED_QUANTIFIER.search(text) or _QUANTIFIED_ALTERNATION.search(text):
+        return False
+    try:
+        re.compile(text)
+    except re.error:
+        return False
+    return True
+
+
 def rule_matches(rule: Rule, description: str, merchant: str | None = None, *,
                  amount: float | None = None) -> bool:
     """Whether a rule claims a row.
@@ -152,6 +180,8 @@ def rule_matches(rule: Rule, description: str, merchant: str | None = None, *,
     if kind == "merchant":
         return needle in key
     if kind == "regex":
+        if not is_safe_regex(pattern):
+            return False
         haystack = f"{description or ''} {merchant or ''}"
         try:
             return re.search(pattern, haystack, re.IGNORECASE) is not None

@@ -134,15 +134,15 @@ def test_a_missing_store_is_service_unavailable_not_empty(tmp_path):
 
 def test_the_pin_gate(tmp_path):
     _seed(tmp_path)
-    api = _api(tmp_path, pin_hash=hash_pin("1234"))
+    api = _api(tmp_path, pin_hash=hash_pin("12345678"))
 
     assert api.get("/health", {})[0] == 200
     assert api.get("/cds-au/v1/banking/accounts", {})[0] == 401
     assert api.get("/cds-au/v1/banking/accounts",
                    {"Authorization": "Bearer wrong"})[0] == 401
     assert api.get("/cds-au/v1/banking/accounts",
-                   {"Authorization": "Bearer 1234"})[0] == 200
-    assert api.get("/cds-au/v1/banking/accounts", {"X-PIN": "1234"})[0] == 200
+                   {"Authorization": "Bearer 12345678"})[0] == 200
+    assert api.get("/cds-au/v1/banking/accounts", {"X-PIN": "12345678"})[0] == 200
 
 
 def test_discovery_status(tmp_path):
@@ -168,3 +168,28 @@ def test_the_server_answers_over_http(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_pin_hashes_are_salted_and_legacy_hashes_still_work():
+    from finance_tool.httpapi import verify_pin
+    import hashlib
+
+    first, second = hash_pin("12345678"), hash_pin("12345678")
+    assert first != second
+    assert first.startswith("pbkdf2-sha256$")
+    assert verify_pin("12345678", first)
+    assert not verify_pin("87654321", first)
+    legacy = hashlib.sha256(b"12345678").hexdigest()
+    assert verify_pin("12345678", legacy)
+
+
+def test_five_wrong_pins_lock_the_gate(tmp_path):
+    _seed(tmp_path)
+    api = _api(tmp_path, pin_hash=hash_pin("12345678"))
+
+    for _ in range(5):
+        assert api.get("/cds-au/v1/banking/accounts", {"X-PIN": "00000000"})[0] == 401
+
+    status, payload = api.get("/cds-au/v1/banking/accounts", {"X-PIN": "12345678"})
+    assert status == 429
+    assert payload["errors"][0]["code"] == "too-many-attempts"

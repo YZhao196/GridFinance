@@ -39,6 +39,10 @@ class FakeProvider:
 
 
 def _store(tmp_path, **settings):
+    # These tests exercise the tools directly; production defaults are covered in
+    # test_stage0_entities and ask-first in test_webapp.
+    settings.setdefault("ai_writes", True)
+    settings.setdefault("ai_confirm", False)
     store = Store(data_dir=tmp_path, doc=StoreDocument(
         accounts=[Account(id="a_1", name="Everyday", kind="transaction",
                           balance=100.0, currency="AUD")],
@@ -283,6 +287,8 @@ def test_the_tool_catalogue_has_twenty_seven_tools():
 
 
 def _bill_store(tmp_path, **settings):
+    settings.setdefault("ai_writes", True)
+    settings.setdefault("ai_confirm", False)
     store = Store(data_dir=tmp_path, doc=StoreDocument(
         accounts=[Account(id="a_1", name="Everyday", kind="transaction",
                           balance=100.0, currency="AUD")],
@@ -545,4 +551,29 @@ def test_every_table_is_readable_through_query_sql(tmp_path):
                                          {"sql": f'SELECT * FROM "{table}" LIMIT 1'},
                                          today=TODAY))
         assert "error" not in result, (table, result)
+    store.close()
+
+
+def test_a_tool_switched_off_is_rejected_even_with_writes_on(tmp_path):
+    store = _store(tmp_path, ai_writes=True, ai_confirm=False)
+    store.settings.ai_tools_off = ["set_category"]
+
+    result = json.loads(execute_tool(store, "set_category",
+                                     {"transaction_id": "t1", "category": "Housing"},
+                                     today=TODAY))
+
+    assert "turned off" in result["error"]
+    assert store.doc.transactions[0].category is None
+    store.close()
+
+
+def test_a_catastrophic_regex_rule_is_refused(tmp_path):
+    store = _store(tmp_path)
+
+    result = json.loads(execute_tool(store, "create_rule", {
+        "pattern": "(a+)+$", "category": "Housing", "match_type": "regex",
+    }, today=TODAY))
+
+    assert "unsafe" in result["error"]
+    assert store.doc.rules == []
     store.close()

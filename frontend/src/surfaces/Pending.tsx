@@ -160,19 +160,19 @@ export function PendingPage() {
     <div class="page">
       <div class="toolbar pending-toolbar">
         <b>{rows ? `${rows.length} to review` : "Loading"}</b>
-        {FILTERS.map(([id, label]) => <button key={id} class={`chip ${filter === id ? "ai" : ""}`} style={{ border: 0, cursor: "pointer", height: 24 }} onClick={() => setFilter(id)} aria-pressed={filter === id}>{label}</button>)}
+        {FILTERS.map(([id, label]) => <button key={id} class={`pill ${filter === id ? "on" : ""}`} onClick={() => setFilter(id)} aria-pressed={filter === id}>{label}</button>)}
         <span class="grow" />
         <input ref={searchRef} class="inp" placeholder="Search by merchant" aria-label="Search by merchant" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
         <Button disabled={withSuggestion.length === 0} reason="No row has a suggestion" onClick={acceptAll}>Accept all suggestions</Button>
       </div>
-      {err && <div style={{ padding: "8px 32px" }}><Banner kind="err">{err}</Banner></div>}
+      {err && <div style={{ padding: "8px var(--page-pad)" }}><Banner kind="err">{err}</Banner></div>}
       <div class="panes">
         <div class="queue" role="listbox" aria-label="Review queue">
           {rows === null ? <div style={{ padding: 16 }}><Busy>Loading</Busy></div> : rows.length === 0 ? <Empty>Nothing to assign. New ambiguous transactions appear here.</Empty> : shown.length === 0 ? <Empty>No items match this filter.</Empty> : shown.map((r) => (
             <button key={r.id} role="option" aria-selected={r.id === selected?.id} class={`q-row ${r.id === selected?.id ? "sel" : ""} ${leaving === r.id ? "leaving" : ""}`} onClick={() => setSel(r.id)}>
               <span class="ell">{r.transaction?.merchant || r.transaction?.description || "Transaction"}</span><span class={`mono ${signClass(r.transaction?.amount)}`}>{money(r.transaction?.amount)}</span>
               <span class="label">{longDate(r.transaction?.date)}</span><span class="label right ell">{r.account_name}</span>
-              <span class="label ell" style={{ gridColumn: "1 / -1", color: r.suggested_category ? undefined : "var(--amber)" }}>
+              <span class="label ell" style={{ gridColumn: "1 / -1", color: r.suggested_category ? undefined : "var(--dim)" }}>
                 {r.suggested_category ? `${r.suggested_category}${r.suggested_confidence != null ? ` · ${Math.round(r.suggested_confidence * 100)}%` : ""}` : (REASONS[r.reason] ?? r.reason)}
               </span>
             </button>

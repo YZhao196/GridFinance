@@ -1,6 +1,7 @@
 import add from "./icons/add.svg";
 import analytics from "./icons/analytics.svg";
 import line from "./icons/chart--line.svg";
+import chat from "./icons/chat.svg?no-inline";
 import check from "./icons/checkmark.svg";
 import down from "./icons/chevron--down.svg";
 import left from "./icons/chevron--left.svg";
@@ -19,9 +20,10 @@ import search from "./icons/search.svg";
 import send from "./icons/send.svg";
 import settings from "./icons/settings.svg";
 import table from "./icons/table--split.svg";
+import tiles from "./icons/tiles.svg?no-inline";
 import time from "./icons/time.svg";
 
-export const ICONS = { add, analytics, line, check, down, left, right, up, close, dashboard, download, draggable, help, bell, more, receipt, renew, search, send, settings, table, time } as const;
+export const ICONS = { add, analytics, line, chat, check, down, left, right, up, close, dashboard, download, draggable, help, bell, more, receipt, renew, search, send, settings, table, tiles, time } as const;
 export type IconName = keyof typeof ICONS;
 
 /** The rail icon for a canvas is chosen from its name by keyword (§2.1). */
@@ -31,5 +33,5 @@ export function iconForName(name: string): IconName {
   if (/runway|trend|forecast|net|growth|save|saving|goal/.test(n)) return "line";
   if (/analy|insight|report|spend|budget/.test(n)) return "analytics";
   if (/dash|home|overview|main/.test(n)) return "dashboard";
-  return "table";
+  return "tiles";
 }

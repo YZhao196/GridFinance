@@ -260,6 +260,14 @@ def test_the_json_export_is_readable_and_complete(tmp_path):
     assert payload["items"][0]["id"]
 
 
+def test_a_revision_reason_cannot_escape_the_backups_folder(tmp_path):
+    target = hist.unique_path(tmp_path, NOW, r"..\..\..\Users\x\Startup\evil")
+
+    assert target.parent == tmp_path.resolve()
+    assert ".." not in target.name
+    assert target.name.endswith(".db")
+
+
 def test_the_json_export_is_written_atomically(tmp_path):
     store = build_store(tmp_path)
     store.save()

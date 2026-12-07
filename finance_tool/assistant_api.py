@@ -17,9 +17,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import secrets as _secrets
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -32,7 +31,7 @@ from finance_tool.assistant.context import finance_context
 from finance_tool.assistant.tools import execute_tool
 from finance_tool.hooks import library as hooks
 from finance_tool.hooks.scope import ACCOUNT_SCOPED
-from finance_tool.httpapi import hash_pin
+from finance_tool.httpapi import PinLimiter, verify_pin
 from finance_tool.llm import factory
 from finance_tool.llm.base import LLMError, Provider
 from finance_tool.store import db as dbm
@@ -57,6 +56,7 @@ class Api:
 
     data_dir: Path = paths.DATA_DIR
     pin_hash: str | None = None
+    limiter: PinLimiter = field(default_factory=PinLimiter)
     provider_resolver: Callable[[Store, Secrets], Provider | None] | None = None
     today: date | None = None
 
@@ -78,13 +78,17 @@ class Api:
     def _authorised(self, headers: dict[str, str]) -> bool:
         if not self.pin_hash:
             raise ApiError(503, "no PIN is configured; set one in Settings → Security")
+        if self.limiter.locked():
+            raise ApiError(429, "too many PIN attempts; try again later")
         lower = {key.lower(): value for key, value in headers.items()}
         token = ""
         authorization = lower.get("authorization", "")
         if authorization.lower().startswith("bearer "):
             token = authorization[7:].strip()
         token = token or lower.get("x-pin", "")
-        return _secrets.compare_digest(hash_pin(token), self.pin_hash)
+        ok = verify_pin(token, self.pin_hash)
+        self.limiter.record(ok)
+        return ok
 
     def _provider(self, store: Store) -> Provider | None:
         loaded = load_secrets(self._secret_file())
@@ -216,6 +220,7 @@ class Api:
 
 class _Handler(BaseHTTPRequestHandler):
     api: Api
+    timeout = 15
 
     def _read_body(self) -> dict:
         length = int(self.headers.get("Content-Length") or 0)
@@ -274,6 +279,8 @@ def serve(*, data_dir: Path | None = None, pin_hash: str | None = None,
           host: str = "127.0.0.1", port: int = DEFAULT_PORT,
           provider_resolver: Callable[[Store, Secrets], Provider | None] | None = None,
           today: date | None = None) -> None:
+    if not pin_hash:
+        raise ValueError("the assistant API needs a PIN; set one in GridFinance first")
     directory = Path(data_dir) if data_dir is not None else paths.DATA_DIR
     api = Api(data_dir=directory, pin_hash=pin_hash,
               provider_resolver=provider_resolver, today=today)
@@ -297,6 +304,10 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     directory = Path(args.data_dir)
     loaded = load_secrets(directory / "secrets.json")
+    if "app_pin_hash" in loaded.broken:
+        print("the stored PIN could not be decrypted on this account; reset it in "
+              "GridFinance first", file=sys.stderr)
+        return 1
     if not loaded.app_pin_hash:
         print("set a PIN in GridFinance before starting the assistant API",
               file=sys.stderr)

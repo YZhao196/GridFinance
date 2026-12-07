@@ -24,6 +24,7 @@ from finance_tool.store.entities import Account, ImportRecord
 from finance_tool.store.store import Store, new_id
 
 INBOX_SUFFIXES = {".csv", ".txt", ".ofx", ".qfx", ".pdf", ".xml"}
+MAX_STATEMENT_BYTES = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,8 @@ def import_path(
     """Read one statement file into the store and record what happened."""
     target = Path(path)
     try:
+        if target.stat().st_size > MAX_STATEMENT_BYTES:
+            raise OSError("the statement is larger than 64 MB")
         data = target.read_bytes()
     except OSError as exc:
         reason = f"could not read the file ({exc})"

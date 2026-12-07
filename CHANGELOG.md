@@ -1,12 +1,29 @@
 # Changelog
 
+## Unreleased
+
+- **Desktop redesign.** The production frontend now uses the Programs · Desktop design
+  system: a rail, topbar, compact view head, tabular figures and the tile canvas. The
+  packaged app runs it in a native WebView2 window rather than opening the default
+  browser. The old frontend is preserved in `Frontend v1/`.
+- **Security hardening.** The web API requires a per-launch token in the URL fragment; the
+  PIN is 8–32 digits, salted with PBKDF2, rate-limited and refused when undecryptable; the
+  assistant starts read-only with ask-first on; disabled tools are rejected inside
+  `execute_tool`; revision reasons and upload names are sanitised; catastrophic regex rules
+  are refused; secrets fail closed instead of falling back to plaintext; and the web
+  server bounds connections and request lengths.
+- **Privacy, terms and notices.** The installer, wheel and sdist ship `PRIVACY.md`,
+  `TERMS.md`, `THIRD_PARTY_NOTICES.md` and the full licence texts; About and the Assistant
+  explain what leaves the machine and that the app is not financial advice.
+
 ## 0.3.2 — 2026-12-07
 
 - **Windows app and installer.** `scripts/build_windows.ps1` builds a self-contained
-  PyInstaller app (Python, the frontend, PDF import, the AI SDKs and MCP) and an Inno Setup
-  per-user installer with a Start Menu shortcut. Data lives beside the executable and
-  survives uninstall. Both files are Authenticode-signed; with no certificate the build
-  self-signs, and `-Pfx` accepts a CA-issued certificate.
+  PyInstaller app (Python, the frontend, PDF import, the AI SDKs and the MCP SDK) and an
+  Inno Setup per-user installer with a Start Menu shortcut. Data lives beside the
+  executable and survives uninstall. Both files are Authenticode-signed; with no
+  certificate the build uses a self-signed development certificate (not trusted by
+  Windows on another machine), and `-Pfx` accepts a CA-issued certificate.
 - **Bring your own external models.** The assistant now offers Anthropic, OpenAI, DeepSeek,
   OpenRouter, a **Custom (OpenAI-compatible)** endpoint and local Ollama. *List models*
   reads each provider's catalogue with your saved key, not just Ollama's.

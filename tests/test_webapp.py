@@ -222,10 +222,10 @@ def test_secrets_are_write_only_and_never_echoed(server, tmp_path):
 
 def test_pin_rules_and_it_is_only_ever_a_hash(server, tmp_path):
     assert call(server, "POST", "/api/pin", {"pin": "12"})[0] == 400
-    ok(server, "POST", "/api/pin", {"pin": "123456"})
-    assert "123456" not in (tmp_path / "secrets.json").read_text()
-    assert call(server, "POST", "/api/pin", {"pin": "7777", "current": "0000"})[0] == 403
-    ok(server, "POST", "/api/pin", {"pin": "", "current": "123456"})
+    ok(server, "POST", "/api/pin", {"pin": "12345678"})
+    assert "12345678" not in (tmp_path / "secrets.json").read_text()
+    assert call(server, "POST", "/api/pin", {"pin": "77777777", "current": "00000000"})[0] == 403
+    ok(server, "POST", "/api/pin", {"pin": "", "current": "12345678"})
     assert ok(server, "GET", "/api/bootstrap")["secrets"]["app_pin_hash"] is False
 
 
@@ -396,12 +396,31 @@ def test_a_cross_origin_page_cannot_write_to_the_loopback_server(server):
     base, thread = _serve(server)
     try:
         req = urllib.request.Request(base + "/api/revisions", data=b"{}", method="POST",
-                                     headers={"Origin": "https://evil.example", "Content-Type": "application/json"})
+                                     headers={"Origin": "https://evil.example", "Content-Type": "application/json",
+                                              "X-GridFinance-Token": server.token})
         with pytest.raises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(req)
         assert caught.value.code == 403
-        same = urllib.request.Request(base + "/api/bootstrap", headers={"Origin": "http://localhost:5173"})
+        same = urllib.request.Request(base + "/api/bootstrap", headers={"Origin": "http://localhost:5173",
+                                                                        "X-GridFinance-Token": server.token})
         assert urllib.request.urlopen(same).status == 200
+    finally:
+        server.httpd.shutdown()
+        thread.join(timeout=3)
+
+
+def test_the_api_needs_the_launch_token(server):
+    base, thread = _serve(server)
+    try:
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(base + "/api/bootstrap")
+        assert caught.value.code == 401
+        wrong = urllib.request.Request(base + "/api/bootstrap", headers={"X-GridFinance-Token": "wrong"})
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(wrong)
+        assert caught.value.code == 401
+        right = urllib.request.Request(base + "/api/bootstrap", headers={"X-GridFinance-Token": server.token})
+        assert urllib.request.urlopen(right).status == 200
     finally:
         server.httpd.shutdown()
         thread.join(timeout=3)
@@ -497,7 +516,7 @@ def test_a_write_tool_is_refused_with_the_switch_off_and_audited_when_on(server,
     ok(server, "POST", "/api/chat", {"message": "categorise t_4"})
     assert not ok(server, "GET", "/api/e/transactions/t_4")["category"]
 
-    ok(server, "PATCH", "/api/settings", {"ai_writes": True})
+    ok(server, "PATCH", "/api/settings", {"ai_writes": True, "ai_confirm": False})
     with_provider(FakeProvider([call_set(), AssistantTurn("Done.")]))
     ok(server, "POST", "/api/chat", {"message": "categorise t_4"})
     assert ok(server, "GET", "/api/e/transactions/t_4")["category"] == "Cafes"
@@ -607,3 +626,17 @@ def test_a_rejected_proposal_writes_nothing_and_is_audited(server, with_provider
     ok(server, "POST", f"/api/proposals/{pid}/reject")
     assert not ok(server, "GET", "/api/e/transactions/t_5")["category"]
     assert any(e["action"] == "reject_ai_change" for e in ok(server, "GET", "/api/audit")["rows"])
+
+
+def test_upload_names_are_safe_on_windows(tmp_path):
+    assert webapp._safe_upload_name(r"..\..\evil.csv") == "evil.csv"
+    assert webapp._safe_upload_name("CON") == "upload-CON"
+    assert webapp._safe_upload_name('bad<>:"|?*.csv') == "bad.csv"
+    assert webapp._safe_upload_name("   ") == "statement"
+
+
+def test_a_revision_reason_cannot_escape_backups(server, tmp_path):
+    ok(server, "POST", "/api/revisions", {"reason": r"..\..\evil"})
+    files = list((tmp_path / "backups").glob("*.db"))
+    assert files
+    assert all(".." not in f.name for f in files)

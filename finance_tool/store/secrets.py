@@ -45,6 +45,14 @@ REMOVED_KEYS = ("simplefin_access_url", "feed_banksync")
 REDACTED = "••••••••"
 
 
+class SecretStorageError(OSError):
+    """A credential could not be protected or recovered on this machine."""
+
+
+class UndecryptableSecret(SecretStorageError):
+    """A stored value exists but cannot be read (usually another Windows account)."""
+
+
 class _DataBlob(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
 
@@ -80,24 +88,23 @@ def _encode(value: str) -> str:
     raw = value.encode("utf-8")
     try:
         return "dpapi:" + base64.b64encode(_dpapi(raw, protect=True)).decode("ascii")
-    except OSError:
+    except OSError as exc:
+        if os.name == "nt":
+            # Never silently downgrade a Windows credential to base64.
+            raise SecretStorageError("Windows could not protect the credential") from exc
+        # The development fallback is explicit and only ever used off Windows.
         return "plain:" + base64.b64encode(raw).decode("ascii")
 
 
-def _decode(stored: str) -> str | None:
-    """The plaintext behind a stored value, or ``None`` if it cannot be recovered.
-
-    A value with no prefix is a file written before encryption existed; it is read as it
-    is. Anything prefixed that fails to decode is treated as absent — the ciphertext may
-    belong to another Windows account, and guessing would be worse than asking again.
-    """
+def _decode(stored: str) -> str:
+    """The plaintext behind a stored value, raising when it cannot be recovered."""
     try:
         if stored.startswith("dpapi:"):
             return _dpapi(base64.b64decode(stored[6:]), protect=False).decode("utf-8")
         if stored.startswith("plain:"):
             return base64.b64decode(stored[6:]).decode("utf-8")
-    except (OSError, ValueError):
-        return None
+    except (OSError, ValueError) as exc:
+        raise UndecryptableSecret("a stored credential could not be decrypted") from exc
     return stored
 
 
@@ -113,6 +120,8 @@ class Secrets:
     feed_redbark: str | None = None
     app_pin_hash: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    broken: set[str] = field(default_factory=set, compare=False)
+    plaintext: set[str] = field(default_factory=set, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """The on-disk shape: known credentials encrypted, extras untouched."""
@@ -127,12 +136,23 @@ class Secrets:
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Secrets":
         known = {}
+        broken: set[str] = set()
+        plaintext: set[str] = set()
         for key in SECRET_KEYS:
             stored = data.get(key)
-            known[key] = _decode(stored) if isinstance(stored, str) and stored else None
+            if isinstance(stored, str) and stored:
+                try:
+                    known[key] = _decode(stored)
+                    if stored.startswith("plain:"):
+                        plaintext.add(key)
+                except UndecryptableSecret:
+                    known[key] = None
+                    broken.add(key)
+            else:
+                known[key] = None
         extra = {k: v for k, v in data.items()
                  if k not in SECRET_KEYS and k not in REMOVED_KEYS}
-        return cls(extra=extra, **known)
+        return cls(extra=extra, broken=broken, plaintext=plaintext, **known)
 
     def has(self, key: str) -> bool:
         return bool(getattr(self, key, None))
@@ -159,8 +179,9 @@ def load_secrets(path: Path | None = None) -> Secrets:
         with open(target, "r", encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError):
-        # A secrets file we cannot read is simply not a credential. Never log its body.
-        return Secrets()
+        # A secrets file we cannot read is not "no credentials": fail closed and let the
+        # callers that depend on a PIN refuse to start. Never log its body.
+        return Secrets(broken=set(SECRET_KEYS))
     return Secrets.from_dict(data if isinstance(data, dict) else {})
 
 

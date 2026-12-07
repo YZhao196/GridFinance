@@ -102,19 +102,19 @@ returns `401` without the right PIN and `503` if no PIN is configured.
 Examples:
 
 ```powershell
-curl.exe -s -H "X-PIN: 1234" http://127.0.0.1:8765/context
+curl.exe -s -H "X-PIN: <your PIN>" http://127.0.0.1:8765/context
 ```
 
 ```powershell
-curl.exe -s -H "X-PIN: 1234" "http://127.0.0.1:8765/tiles/period_summary?lens=month&anchor=2026-11-15"
+curl.exe -s -H "X-PIN: <your PIN>" "http://127.0.0.1:8765/tiles/period_summary?lens=month&anchor=2026-11-15"
 ```
 
 ```powershell
-curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: 1234" -d '{"sql":"SELECT category, round(sum(amount),2) AS total FROM transactions WHERE amount < 0 GROUP BY category ORDER BY total LIMIT 10"}' http://127.0.0.1:8765/query
+curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: <your PIN>" -d '{"sql":"SELECT category, round(sum(amount),2) AS total FROM transactions WHERE amount < 0 GROUP BY category ORDER BY total LIMIT 10"}' http://127.0.0.1:8765/query
 ```
 
 ```powershell
-curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: 1234" -d '{"message":"How much did I spend on groceries last month?","context":"Canvas: Dashboard"}' http://127.0.0.1:8765/ask
+curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: <your PIN>" -d '{"message":"How much did I spend on groceries last month?","context":"Canvas: Dashboard"}' http://127.0.0.1:8765/ask
 ```
 
 ### Errors
@@ -123,6 +123,7 @@ curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: 1234" -d '{"m
 |---|---|
 | `400` | The body is not JSON, a required field is empty, or the SQL was refused |
 | `401` | Missing or wrong PIN |
+| `429` | Too many wrong PINs; wait for the lock to expire |
 | `404` | Unknown route or hook id |
 | `413` | Body over 1 MB, or message over 8,000 characters |
 | `502` | The provider call failed; the message says why |
@@ -141,8 +142,9 @@ Errors are `{"error":"…"}`. They are sentences meant to be shown, not stack tr
 ## Security
 
 - Loopback only. The bridge refuses a non-loopback host.
-- The PIN is mandatory for the bridge and compared as a SHA-256 hash; the value itself is
-  never stored or returned.
+- The PIN is mandatory for the bridge. It is 8–32 digits, stored as a salted PBKDF2 hash
+  (older SHA-256 hashes still verify until the PIN is changed), and five wrong attempts
+  lock the surface for five minutes. The value itself is never stored or returned.
 - No secrets leave the process: no endpoint returns a key, and query results come from the
   database, which does not contain them.
 - SQL is read-only in SQLite (a `mode=ro` connection plus an authorizer), not just checked

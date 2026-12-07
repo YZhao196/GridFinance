@@ -1,5 +1,11 @@
 # Frontend specification — build handoff
 
+> **Update, 2026-12-07.** The production shell now uses the Programs · Desktop design
+> system: a rail, topbar, compact view head and the same tile canvas. This document
+> remains the interaction and behaviour reference for that canvas; the visual shell and
+> tokens are defined in `frontend/src/design/` and `frontend/src/theme.css`. The original
+> visual implementation is preserved in `Frontend v1/`.
+
 **Status, 2026-12-04: implemented.** The Preact + TypeScript frontend lives in `frontend/`
 and is built into `finance_tool/static/`. This document remains the specification it was
 built against: the interaction model, every surface, the component inventory, the build

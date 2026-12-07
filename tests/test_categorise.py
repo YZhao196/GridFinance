@@ -621,3 +621,12 @@ def test_retro_applying_a_rule_closes_the_questions_it_answers():
     assert review.open_count(store.view()) == 0
     assert txn.category == "Groceries"
     assert txn.needs_review is False
+
+
+def test_catastrophic_regexes_are_refused():
+    assert cat.is_safe_regex(r"^COLES\b") is True
+    assert cat.is_safe_regex(r"(?:COLES|WOOLWORTHS)") is True
+    assert cat.is_safe_regex(r"(a+)+$") is False
+    assert cat.is_safe_regex(r"(a|aa)+$") is False
+    assert cat.is_safe_regex(r"(a)\1") is False
+    assert cat.is_safe_regex("(" + "a" * 250 + ")") is False

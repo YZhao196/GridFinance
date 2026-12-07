@@ -86,7 +86,8 @@ def test_rule_and_account_fields_round_trip(tmp_path):
 
 def test_settings_gain_their_new_defaults_and_persist(tmp_path):
     store = Store.load(tmp_path)
-    assert store.settings.ai_writes is True
+    assert store.settings.ai_writes is False
+    assert store.settings.ai_confirm is True
     assert store.settings.review_threshold == 0.6
     assert store.settings.feed_provider == ""
 

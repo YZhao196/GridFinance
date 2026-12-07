@@ -44,6 +44,9 @@ def _source_or_user_root(package_dir: Path) -> Path:
 
 def _writable_root() -> Path:
     """Where the store lives: beside the executable when built, else beside the checkout."""
+    override = os.environ.get("GRIDFINANCE_DATA_DIR")
+    if override:
+        return Path(override).expanduser().resolve()
     if is_frozen():
         return Path(sys.executable).resolve().parent
     return _source_or_user_root(Path(__file__).resolve().parent)
@@ -65,6 +68,21 @@ RESOURCE_ROOT = _read_only_root()
 DATA_DIR = APP_ROOT / "data"
 SECRETS_PATH = DATA_DIR / "secrets.json"
 SHOTS_DIR = APP_ROOT / "shots"
+
+
+def data_warning(path: Path | None = None) -> str:
+    """A plain sentence when the store sits in a cloud-synced folder.
+
+    Running from a checkout inside OneDrive is convenient for development, but it uploads
+    the ledger, statements and exports. Installed builds keep data beside the executable
+    under LocalAppData; this is only a warning, never a path change.
+    """
+    parts = [part.lower() for part in Path(path or DATA_DIR).parts]
+    if any("onedrive" in part or "dropbox" in part or "google drive" in part
+           for part in parts):
+        return ("This data folder is inside a cloud-synced directory. Its database, "
+                "statements and exports may be uploaded by that service.")
+    return ""
 
 # Where statement files arrive, and where the importer moves them once read. The inbox is
 # polled by the app shell; the backend only provides the scan.

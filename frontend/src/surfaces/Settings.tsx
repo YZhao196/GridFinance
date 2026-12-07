@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { Banner, Busy, Button, Chip, CommitInput, Field, ModeSeg, Popout, Select, Toggle, ask } from "../components/ui";
 import { longDate, money, when } from "../format";
-import { boot, errorText, openPop, railHidden, refresh, run, settingsSection, toast } from "../state";
+import { boot, errorText, openPop, refresh, run, settingsSection, toast } from "../state";
 
 const SECTIONS = ["General", "Accounts", "Feeds", "Assistant", "Categorisation", "Data", "Integrations", "Security", "About"] as const;
 const patch = (body: Record<string, any>, msg = "Saved") => run(() => api.patch("/api/settings", body), msg);
@@ -51,7 +51,6 @@ function General() {
         <div class="row"><span class="cell-item" style={{ fontSize: 13 }}>Animations</span><span class="grow" /><span class="mono label">animates</span><Toggle label="" checked={s.animate} onChange={(v) => { document.body.classList.toggle("no-anim", !v); patch({ animate: v }); }} /></div>
         <span class="label">Tile moves, number changes and popouts. Turned off automatically when your system asks for reduced motion.</span>
       </div>
-      <div class="row"><span class="cell-item" style={{ fontSize: 13 }}>Show the rail (Ctrl+\)</span><span class="grow" /><Toggle label="" checked={!railHidden.value} onChange={(v) => (railHidden.value = !v)} /></div>
       {b.read_only && <Banner kind="warn">Another window has the store open. This one is read-only for now; nothing is written.</Banner>}
       <div style={{ borderTop: "1px solid var(--border-tile)", paddingTop: 16 }}><h3>Notes</h3></div>
       <div class="card" style={{ background: "transparent" }}>{b.notes.length === 0 ? <span class="sec" style={{ fontSize: 12 }}>No notes. Anything the store had to repair on load is listed here with its date.</span> : b.notes.map((n, i) => <div key={i}>{n}</div>)}</div>
@@ -72,12 +71,18 @@ function Accounts() {
     <>
       <div class="row"><h3 class="grow">Accounts</h3><Button onClick={() => setEdit({ name: "", kind: "transaction", balance: 0 })}>Add account</Button></div>
       {accounts.length === 0 && !edit && <div class="muted">No accounts yet. Add one, then import a statement into it.</div>}
-      {accounts.map((a) => (
-        <div class="card" key={a.id} style={{ flexDirection: "row", alignItems: "center" }}>
-          <div class="grow"><b>{a.name}</b> <span class="label">{a.kind} · {a.currency}{a.masked ? ` · ${a.masked}` : ""}{a.provider ? ` · ${a.provider}` : ""}</span><div class="mono">{money(a.balance)} <span class="label">{a.balance_as_of ? `as of ${longDate(a.balance_as_of)}` : ""}</span></div></div>
-          <Button small onClick={() => setEdit(a)}>Edit</Button><Button small kind="ghost" onClick={() => remove(a)}>Delete</Button>
-        </div>
-      ))}
+      {accounts.map((a) => {
+        const managed = !!a.provider;
+        const provider = a.provider === "redbark" ? "Redbark" : a.provider;
+        return (
+          <div class={`card ${managed ? "is-managed" : ""}`} key={a.id} style={{ flexDirection: "row", alignItems: "center" }}>
+            <div class="grow"><b>{a.name}</b> <span class="label">{a.kind} · {a.currency}{a.masked ? ` · ${a.masked}` : ""}</span><div class="mono">{money(a.balance)} <span class="label">{a.balance_as_of ? `as of ${longDate(a.balance_as_of)}` : ""}</span></div></div>
+            {managed
+              ? <span class="tag">Managed by {provider}</span>
+              : <><Button small onClick={() => setEdit(a)}>Edit</Button><Button small kind="ghost" onClick={() => remove(a)}>Delete</Button></>}
+          </div>
+        );
+      })}
       {edit && (
         <div class="card">
           <b>{edit.id ? "Edit account" : "New account"}</b>
@@ -113,7 +118,7 @@ function Feeds() {
   return (
     <>
       <h3>Feeds</h3>
-      <div class="sec">Redbark reads your bank accounts and brings transactions in. It never moves money.</div>
+      <div class="sec">Redbark reads your bank accounts and brings transactions in. It never moves money. Redbark is a separate third-party CDR data intermediary; its own privacy policy and consent terms apply.</div>
       <Toggle label="Enable bank sync" checked={s.enable_bank_sync} onChange={(v) => patch({ enable_bank_sync: v, feed_provider: v ? "redbark" : s.feed_provider })} />
       <Secret name="feed_redbark" label="Redbark API key" />
       <Toggle label="Include pending transactions" checked={s.feed_include_pending} onChange={(v) => patch({ feed_include_pending: v })} />
@@ -144,6 +149,7 @@ function Assistant() {
   return (
     <>
       <h3>Assistant</h3>
+      <div class="card"><b>What leaves this computer</b><div class="label">With an external provider, requests include account names and balances, recent income and spending, categories, merchants and any ledger rows the assistant reads. Ollama runs locally. The provider's own privacy terms apply. AI output can be wrong: this is a budgeting tool, not financial advice.</div></div>
       <Banner kind={b.ai.configured ? "ok" : "warn"}>{b.ai.configured ? `Ready: ${b.ai.provider}, ${b.ai.model}.` : b.ai.reason}</Banner>
       <Field label="Provider"><Select label="Provider" value={s.ai_provider} onChange={(v) => patch({ ai_provider: v })} options={[{ id: "", label: "Choose a provider" }, ...PROVIDERS.map(([id, label]) => ({ id, label }))]} /></Field>
       <Field label="Model" help={local ? "List models reads them from your Ollama server." : s.ai_provider ? "List models reads them from the provider with your saved key." : undefined}>
@@ -216,7 +222,7 @@ function Security() {
   const [cur, setCur] = useState(""), [pin, setPin] = useState(""), [again, setAgain] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const hasPin = secrets.app_pin_hash;
-  const valid = /^\d{4,12}$/.test(pin) && pin === again;
+  const valid = /^\d{8,32}$/.test(pin) && pin === again;
   const setPinNow = async (remove = false) => {
     setErr(null);
     try { await api.post("/api/pin", { pin: remove ? "" : pin, current: cur }); setCur(""); setPin(""); setAgain(""); await refresh(); toast(remove ? "PIN removed" : "PIN saved"); } catch (e) { setErr(errorText(e)); }
@@ -227,12 +233,14 @@ function Security() {
       <div class="card"><b>Credentials on this computer</b>{Object.entries(secrets).filter(([, v]) => v).map(([k]) => <div key={k}>{names[k] ?? k}</div>)}{!Object.values(secrets).some(Boolean) && <div class="muted">None stored.</div>}</div>
       <Button kind="danger" disabled={!Object.entries(secrets).some(([k, v]) => v && k !== "app_pin_hash")} onClick={() => ask("Clear all secrets?", "Every stored API key is deleted from this computer. Your PIN is kept.", "Clear secrets", async () => { await api.del("/api/secrets"); await refresh(); toast("Secrets cleared"); }, true)}>Clear all secrets</Button>
       <h3>{hasPin ? "Change PIN" : "Set a PIN"}</h3>
-      <div class="sec">The PIN protects the assistant bridge and bank-feed API. It is stored as a hash and never shown.</div>
+      <div class="sec">The PIN protects the assistant bridge and bank-feed API. It is salted and hashed with PBKDF2 and never shown. Five wrong attempts lock the bridges for five minutes. On Windows, API keys and the PIN hash are encrypted with your Windows account (DPAPI).</div>
+      {boot.value!.secrets_broken.length > 0 && <Banner kind="err">Some stored credentials could not be decrypted on this Windows account. Re-enter them below or in Assistant / Feeds.</Banner>}
+      {boot.value!.secrets_plain.length > 0 && <Banner kind="warn">Some credentials were stored with the non-Windows development fallback and are not encrypted. Re-enter them on Windows or remove them.</Banner>}
       {err && <Banner kind="err">{err}</Banner>}
       {hasPin && <Field label="Current PIN"><input class="inp" type="password" inputMode="numeric" value={cur} onInput={(e) => setCur((e.target as HTMLInputElement).value)} /></Field>}
-      <div class="row"><Field label="New PIN" class="grow" help="4 to 12 digits"><input class="inp" type="password" inputMode="numeric" value={pin} onInput={(e) => setPin((e.target as HTMLInputElement).value)} /></Field>
+      <div class="row"><Field label="New PIN" class="grow" help="8 to 32 digits"><input class="inp" type="password" inputMode="numeric" value={pin} onInput={(e) => setPin((e.target as HTMLInputElement).value)} /></Field>
         <Field label="Repeat PIN" class="grow" error={again && pin !== again ? "The PINs do not match." : null}><input class="inp" type="password" inputMode="numeric" value={again} onInput={(e) => setAgain((e.target as HTMLInputElement).value)} /></Field></div>
-      <div class="row"><Button kind="primary" disabled={!valid} reason="Enter the same 4 to 12 digits twice" onClick={() => setPinNow()}>{hasPin ? "Change PIN" : "Set PIN"}</Button>
+      <div class="row"><Button kind="primary" disabled={!valid} reason="Enter the same 8 to 32 digits twice" onClick={() => setPinNow()}>{hasPin ? "Change PIN" : "Set PIN"}</Button>
         {hasPin && <Button kind="ghost" onClick={() => ask("Remove the PIN?", "The assistant bridge will refuse to start without a PIN.", "Remove PIN", () => setPinNow(true), true)}>Remove PIN</Button>}</div>
     </>
   );
@@ -243,8 +251,13 @@ function About() {
   return (
     <>
       <h3>About</h3>
-      <div class="card"><div><b>GridFinance</b> {b.app_version}</div><div class="label">A local-first budgeting app. Your data stays on this computer.</div></div>
+      <div class="card"><div><b>GridFinance</b> {b.app_version}</div><div class="label">A local-first budgeting app. The ledger, statements and exports are stored on this computer. When you configure an external AI provider or Redbark, the data needed for those requests leaves this computer — see PRIVACY.md.</div></div>
+      {b.data_warning && <Banner kind="warn">{b.data_warning}</Banner>}
+      {b.secrets_broken.length > 0 && <Banner kind="err">Some stored credentials could not be decrypted on this Windows account. Re-enter them in Assistant, Feeds or Security.</Banner>}
+      {b.secrets_plain.length > 0 && <Banner kind="warn">Some credentials use the non-Windows development fallback and are not encrypted. Re-enter them on Windows or remove them.</Banner>}
+      <div class="card"><b>Not financial advice</b><div class="label">GridFinance is a budgeting tool, not a financial adviser. Figures, forecasts and AI output may be wrong; verify before acting. Nothing here is a recommendation to buy, sell or borrow.</div></div>
       <div class="card"><b>Data directory</b><Cmd c={b.data_dir} /></div>
+      <div class="card"><b>Privacy and legal</b><div class="label">PRIVACY.md, TERMS.md and THIRD_PARTY_NOTICES.md are installed beside the app. The notices list the open-source components and their licences.</div></div>
       <div class="card"><b>Documents</b><div class="label">README.md, CHANGELOG.md, BACKEND.md, FRONTEND.md, ASSISTANT_API.md and design-doc.md sit beside the app.</div></div>
     </>
   );

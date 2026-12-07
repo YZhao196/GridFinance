@@ -14,7 +14,6 @@ export const fatal = signal<string | null>(null);
 export const editing = signal(false);
 export const page = signal<"canvas" | "sheets" | "pending" | "settings">("canvas");
 export const settingsSection = signal("General");
-export const railHidden = signal(false);
 export const alerts = signal<{ count: number; rows: any[] }>({ count: 0, rows: [] });
 export const sheetFilter = signal<Record<string, string>>({});
 /** Selections made by clicking one tile to filter another. Session-only (§10). */

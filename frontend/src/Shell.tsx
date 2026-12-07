@@ -1,72 +1,28 @@
 import { signal } from "@preact/signals";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api";
-import { Banner, Button, Icon, IconButton, Menu, type MenuItem, Popout, PopBody, ask, Empty } from "./components/ui";
+import { Button, Icon, IconButton, Menu, Popout, PopBody, ask, Empty } from "./components/ui";
 import { iconForName, type IconName } from "./icons";
 import { matchIndexes, shortDate } from "./format";
 import {
-  layoutHistory, undoLayout, active, activeId, alerts, anchor, boot, canvases, closeKind, closePop, editing, lens, openAssistant, openPop, openRef, page, period, popouts, railHidden, refresh, run, selectCanvas, selections,
+  layoutHistory, undoLayout, active, activeId, alerts, anchor, boot, canvases, closeKind, closePop, editing, lens, openAssistant, openPop, openRef, page, period, popouts, refresh, run, selectCanvas, selections,
   setPeriod, setSelection, stepPeriod, toast, errorText, type Pop,
 } from "./state";
 
 export const paletteOpen = signal<false | "commands" | "search">(false);
 export const renaming = signal(false);
+export const railCollapsed = signal(false);
 
-// ---- rail -------------------------------------------------------------------------------------------
-
-export function Rail() {
-  const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
-  const [over, setOver] = useState<number | null>(null);
-  const list = canvases.value;
-  const reorder = async (id: string, index: number) => {
-    await run(() => api.post(`/api/canvases/${id}/move`, { index }));
-  };
-  const create = async () => {
-    const c = await api.post<{ id: string }>("/api/canvases", { name: "New canvas" });
-    await refresh();
-    await selectCanvas(c.id);
-    editing.value = true;
-    renaming.value = true;
-  };
-  const onKey = (e: KeyboardEvent, i: number) => {
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      const next = list[Math.max(0, Math.min(list.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
-      if (next) { selectCanvas(next.id); setTimeout(() => (document.querySelector(`[data-canvas-id="${next.id}"]`) as HTMLElement)?.focus(), 0); }
-    }
-  };
-  return (
-    <nav class={`rail ${railHidden.value ? "hidden" : ""}`} aria-label="Canvases">
-      <div class="rail-list">
-        {list.map((c, i) => (
-          <button key={c.id} data-canvas-id={c.id} class={`rail-entry ${page.value === "canvas" && c.id === activeId.value ? "active" : ""} ${over === i && dragId !== c.id ? "drop" : ""}`}
-            title={c.name} draggable onClick={() => selectCanvas(c.id)} onKeyDown={(e) => onKey(e, i)}
-            onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY, id: c.id }); }}
-            onDragStart={() => setDragId(c.id)} onDragOver={(e) => { e.preventDefault(); setOver(i); }}
-            onDrop={(e) => { e.preventDefault(); if (dragId && dragId !== c.id) reorder(dragId, i); setDragId(null); setOver(null); }} onDragEnd={() => { setDragId(null); setOver(null); }}>
-            <Icon name={iconForName(c.name)} /><span class="cap ell">{c.name}</span>
-          </button>
-        ))}
-        <button class="rail-entry" title="New canvas" aria-label="New canvas" onClick={create}><Icon name="add" /></button>
-      </div>
-      <div class="rail-sep" />
-      {/* Spreadsheets and Pending sit under the separator; only Settings is pinned to the bottom. */}
-      {([["Spreadsheets", "table", "sheets"], ["Pending", "time", "pending"]] as [string, IconName, "sheets" | "pending"][]).map(([name, icon, key]) => (
-        <button key={key} class={`rail-entry ${page.value === key ? "active" : ""}`} title={name} onClick={() => (page.value = key)}><Icon name={icon} /><span class="cap ell">{name}</span></button>
-      ))}
-      <div class="rail-fill" />
-      <button class={`rail-entry ${page.value === "settings" ? "active" : ""}`} title="Settings" onClick={() => (page.value = "settings")}><Icon name="settings" /><span class="cap">Settings</span></button>
-      {menu && (
-        <Menu at={menu} onClose={() => setMenu(null)} items={[
-          { label: "Rename…", onClick: () => { selectCanvas(menu.id).then(() => (renaming.value = true)); } },
-          { label: "Duplicate", onClick: async () => { const c = await api.post<{ id: string }>(`/api/canvases/${menu.id}/duplicate`); await refresh(); selectCanvas(c.id); } },
-          { label: "Delete", disabled: list.length <= 1, reason: "You need at least one canvas", onClick: () => deleteCanvas(menu.id) },
-        ]} />
-      )}
-    </nav>
-  );
-}
+const PAGES: [string, string, string][] = [
+  ["canvas", "Dashboard", "01"],
+  ["sheets", "Spreadsheets", "02"],
+  ["pending", "Pending", "03"],
+  ["settings", "Settings", "04"],
+];
+const pageLabel = (p: string) => PAGES.find(([id]) => id === p)?.[1] ?? "Dashboard";
+const PAGE_ICON: Record<string, IconName> = { canvas: "dashboard", sheets: "table", pending: "time", settings: "settings" };
+/** The rail lists pages that are not canvases; canvases have their own section, and Settings sits in the foot. */
+const RAIL_PAGES = PAGES.filter(([id]) => id !== "canvas" && id !== "settings");
 
 function deleteCanvas(id: string) {
   const c = canvases.value.find((x) => x.id === id);
@@ -76,16 +32,96 @@ function deleteCanvas(id: string) {
   }, true);
 }
 
-// ---- header -----------------------------------------------------------------------------------------
+const createCanvas = async () => {
+  const made = await api.post<{ id: string }>("/api/canvases", { name: "New canvas" });
+  await refresh();
+  await selectCanvas(made.id);
+  editing.value = true;
+  renaming.value = true;
+};
 
-export function Header() {
+const go = (p: "canvas" | "sheets" | "pending" | "settings") => { page.value = p; };
+
+// ---- the rail ---------------------------------------------------------------------------------------
+
+export function Rail() {
+  return (
+    <aside class="rail" aria-label="Workspace">
+      <div class="rail-head">
+        <span class="brand-mark" aria-hidden="true">◇</span>
+        <span class="brand-name">GridFinance</span>
+        <button class="icon-btn rail-toggle" aria-label={railCollapsed.value ? "Expand sidebar" : "Collapse sidebar"} aria-pressed={railCollapsed.value}
+          onClick={() => (railCollapsed.value = !railCollapsed.value)}>
+          <Icon name={railCollapsed.value ? "right" : "left"} size={16} />
+        </button>
+      </div>
+      <div class="rail-label">Canvases</div>
+      <nav class="rail-nav" aria-label="Canvases">
+        {canvases.value.map((c) => (
+          <button key={c.id} class="rail-item" title={c.name}
+            aria-current={page.value === "canvas" && c.id === activeId.value ? "page" : undefined}
+            onClick={() => selectCanvas(c.id)}>
+            <Icon name={iconForName(c.name)} size={16} /><span class="ell">{c.name}</span>
+            <span class="count">{c.widgets.length}</span>
+          </button>
+        ))}
+        <button class="rail-item rail-add" title="Add canvas" onClick={createCanvas}>
+          <Icon name="add" size={16} /><span>Add canvas</span>
+        </button>
+      </nav>
+      <div class="rail-label">Workspace</div>
+      <nav class="rail-nav" aria-label="Pages">
+        {RAIL_PAGES.map(([id, label]) => (
+          <button key={id} class="rail-item" aria-current={page.value === id ? "page" : undefined} title={label} onClick={() => go(id as any)}>
+            <Icon name={PAGE_ICON[id]} size={16} /><span>{label}</span>
+            {id === "pending" && alerts.value.count > 0 && <span class="count">{alerts.value.count}</span>}
+          </button>
+        ))}
+      </nav>
+      <div class="rail-foot">
+        <button class="rail-item" aria-current={page.value === "settings" ? "page" : undefined} title="Settings" onClick={() => go("settings")}>
+          <Icon name="settings" size={16} /><span>Settings</span>
+        </button>
+      </div>
+    </aside>
+  );
+}
+
+// ---- the topbar -------------------------------------------------------------------------------------
+
+export function Topbar() {
   const c = active.value;
+  return (
+    <header class="topbar">
+      <div class="crumbs">
+        <span>GridFinance</span><i>/</i>
+        <b>{page.value === "canvas" ? c?.name ?? "Dashboard" : pageLabel(page.value)}</b>
+      </div>
+      <div class="topbar-spacer" />
+      <button class="search-trigger" aria-label="Search (Ctrl+F)" onClick={() => { popouts.value = []; paletteOpen.value = "search"; }}>
+        <Icon name="search" size={16} /><span>Search or jump to</span><kbd>Ctrl+F</kbd>
+      </button>
+      <IconButton icon="chat" label="Assistant (Ctrl+Shift+C)" onClick={() => openAssistant()} />
+      <Bell />
+    </header>
+  );
+}
+
+// ---- the view head ----------------------------------------------------------------------------------
+
+export function PageHead() {
+  const c = active.value;
+  const isCanvas = page.value === "canvas";
   const [menu, setMenu] = useState<{ x: number; y: number; kind: "lens" | "canvas" } | null>(null);
   const [draft, setDraft] = useState(c?.name ?? "");
   useEffect(() => setDraft(c?.name ?? ""), [c?.id, c?.name]);
   const sel = Object.entries(selections.value).find(([, v]) => v.selected || v.anchor);
   const clearFilters = () => { for (const k of Object.keys(selections.value)) setSelection(k, null); };
-  const isCanvas = page.value === "canvas";
+  const title = isCanvas ? c?.name ?? "Dashboard" : pageLabel(page.value);
+  const crumb = isCanvas ? "Workspace / Dashboard" : `${PAGES.find(([id]) => id === page.value)?.[2] ?? "01"} / ${title}`;
+  const meta = isCanvas
+    ? `${period.value?.label ?? ""} · ${c?.widgets.length ?? 0} tile${(c?.widgets.length ?? 0) === 1 ? "" : "s"}`
+    : page.value === "sheets" ? "Every transaction, filterable and exportable" : page.value === "pending" ? "Questions the assistant could not answer alone" : "Accounts, assistant, data and appearance";
   const commit = async () => {
     renaming.value = false;
     const name = draft.trim();
@@ -93,29 +129,35 @@ export function Header() {
   };
   const rect = (e: MouseEvent) => (e.currentTarget as HTMLElement).getBoundingClientRect();
   return (
-    <header class="header">
-      {isCanvas && renaming.value ? (
-        <input class="title" ref={(el) => { if (el) { el.focus(); el.select(); } }} aria-label="Canvas name" value={draft} onFocus={(e) => (e.currentTarget as HTMLInputElement).select()} onInput={(e) => setDraft((e.target as HTMLInputElement).value)} onBlur={commit}
-          onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") { e.stopPropagation(); setDraft(c?.name ?? ""); renaming.value = false; } }} />
-      ) : (
-        <h1 class={isCanvas ? "" : "static"} title={isCanvas ? "Click to rename" : undefined} onClick={() => isCanvas && (renaming.value = true)}>{isCanvas ? c?.name : page.value === "sheets" ? "Spreadsheets" : page.value === "settings" ? "Settings" : "Pending"}</h1>
-      )}
-      <span class="grow" />
+    <div class="view-head app-view-head">
+      <div class="view-head-text">
+        <span class="view-kicker">{crumb}</span>
+        {isCanvas && renaming.value ? (
+          <input class="view-title-input" ref={(el) => { if (el) { el.focus(); el.select(); } }} aria-label="Canvas name" value={draft}
+            onFocus={(e) => (e.currentTarget as HTMLInputElement).select()} onInput={(e) => setDraft((e.target as HTMLInputElement).value)} onBlur={commit}
+            onKeyDown={(e) => { if (e.key === "Enter") commit(); if (e.key === "Escape") { e.stopPropagation(); setDraft(c?.name ?? ""); renaming.value = false; } }} />
+        ) : (
+          <h1 class="view-title" title={isCanvas ? "Click to rename" : undefined} onClick={() => isCanvas && (renaming.value = true)}>{title}</h1>
+        )}
+        <span class="view-lede">{meta}</span>
+      </div>
       {isCanvas && (
-        <>
-          {sel && <span class="filter-chip">Filtered: {String(sel[1].anchor ? new Date(sel[1].anchor + "T12:00:00").toLocaleDateString("en-AU", { month: "long", year: "numeric" }) : sel[1].selected)}<button aria-label="Clear filter" title="Clear filter" onClick={clearFilters}><Icon name="close" size={12} /></button></span>}
-          <IconButton icon="left" label="Previous period" onClick={() => stepPeriod(-1)} />
-          <button class="period-btn" title="Change period" aria-haspopup="menu" data-menu-trigger="1"
-            onClick={(e) => { if (menu?.kind === "lens") { setMenu(null); return; } const r = rect(e); setMenu({ x: r.x, y: r.bottom + 4, kind: "lens" }); }}>{period.value?.label ?? ""}</button>
-          <IconButton icon="right" label="Next period" onClick={() => stepPeriod(1)} />
+        <div class="view-actions">
+          {sel && <span class="tag filter-chip">Filtered: {String(sel[1].anchor ? new Date(sel[1].anchor + "T12:00:00").toLocaleDateString("en-AU", { month: "long", year: "numeric" }) : sel[1].selected)}<button aria-label="Clear filter" title="Clear filter" onClick={clearFilters}><Icon name="close" size={12} /></button></span>}
+          <div class="seg period-group" role="group" aria-label="Period">
+            <button class="icon-btn" aria-label="Previous period" title="Previous period" onClick={() => stepPeriod(-1)}><Icon name="left" size={16} /></button>
+            <button class="period-btn" title="Change period" aria-haspopup="menu" data-menu-trigger="1"
+              onClick={(e) => { if (menu?.kind === "lens") { setMenu(null); return; } const r = rect(e); setMenu({ x: r.left, y: r.bottom + 8, kind: "lens" }); }}>{period.value?.label ?? ""}</button>
+            <button class="icon-btn" aria-label="Next period" title="Next period" onClick={() => stepPeriod(1)}><Icon name="right" size={16} /></button>
+          </div>
+          <span class="grow" />
           {editing.value && <IconButton icon="renew" label="Undo layout change (Ctrl+Z)" disabled={layoutHistory.value.undo === 0} onClick={undoLayout} />}
-          <Bell />
-          {editing.value && <Button kind="primary" onClick={() => (editing.value = false)}>Done</Button>}
+          <Button kind="ghost" small onClick={() => (editing.value = !editing.value)}>{editing.value ? "Done" : "Edit layout"}</Button>
+          <Button class="solid" onClick={(e) => openPop("addwidget", {}, e.currentTarget as HTMLElement)}><Icon name="add" size={16} />Add widget</Button>
           <IconButton icon="more" label="Canvas menu" menuTrigger
-            onClick={(e) => { if (menu?.kind === "canvas") { setMenu(null); return; } const r = rect(e); setMenu({ x: r.right - 200, y: r.bottom + 4, kind: "canvas" }); }} />
-        </>
+            onClick={(e) => { if (menu?.kind === "canvas") { setMenu(null); return; } const r = rect(e); setMenu({ x: r.right - 220, y: r.bottom + 8, kind: "canvas" }); }} />
+        </div>
       )}
-      {!isCanvas && <Bell />}
       {menu?.kind === "lens" && (
         <Menu at={menu} onClose={() => setMenu(null)} items={[
           ...(["week", "month", "quarter", "year"] as const).map((l) => ({ label: `${l[0].toUpperCase()}${l.slice(1)}${lens.value === l ? "  ✓" : ""}`, onClick: () => setPeriod(l, anchor.value) })),
@@ -126,17 +168,17 @@ export function Header() {
       {menu?.kind === "canvas" && c && (
         <Menu at={menu} onClose={() => setMenu(null)} items={[
           { label: editing.value ? "Done editing" : "Edit layout", hint: "Ctrl+E", onClick: () => (editing.value = !editing.value) },
-          { label: "Add widget…", onClick: () => openPop("addwidget", {}, document.querySelector('.header [aria-label="Canvas menu"]')) },
+          { label: "Add widget…", onClick: () => openPop("addwidget", {}, document.querySelector('.view-actions [aria-label="Canvas menu"]')) },
           { label: "Rename…", onClick: () => (renaming.value = true) },
           { label: "Duplicate", onClick: async () => { const n = await api.post<{ id: string }>(`/api/canvases/${c.id}/duplicate`); await refresh(); selectCanvas(n.id); } },
           { label: "Delete", disabled: canvases.value.length <= 1, reason: "You need at least one canvas", onClick: () => deleteCanvas(c.id) },
         ]} />
       )}
-    </header>
+    </div>
   );
 }
 
-// ---- the bell --------------------------------------------------------------------------------------
+// ---- the bell ---------------------------------------------------------------------------------------
 
 export function Bell() {
   const n = alerts.value.count;
@@ -172,7 +214,7 @@ export function Notifications({ pop }: { pop: Pop }) {
 
 interface Cmd { label: string; group: string; run: () => void }
 export const commands = (): Cmd[] => [
-  { label: "Add widget", group: "Canvas", run: () => openPop("addwidget", {}, document.querySelector('.header [aria-label="Canvas menu"]')) },
+  { label: "Add widget", group: "Canvas", run: () => openPop("addwidget", {}, document.querySelector('.view-actions [aria-label="Canvas menu"]')) },
   { label: "Edit layout", group: "Canvas", run: () => { page.value = "canvas"; editing.value = !editing.value; } },
   { label: "Open assistant", group: "Assistant", run: () => openAssistant() },
   { label: "Import statements", group: "Data", run: () => openPop("import", {}) },
@@ -181,7 +223,6 @@ export const commands = (): Cmd[] => [
   { label: "Settings", group: "App", run: () => openPop("settings", {}) },
   { label: "Go to Pending", group: "Review", run: () => (page.value = "pending") },
   { label: "Open spreadsheets", group: "Pages", run: () => (page.value = "sheets") },
-  { label: "Toggle rail", group: "App", run: () => (railHidden.value = !railHidden.value) },
   { label: "Show welcome", group: "App", run: () => run(() => api.patch("/api/settings", { onboarded: false })) },
   { label: "Export all", group: "Data", run: () => openPop("export", {}) },
   { label: "Edit assistant profile", group: "Assistant", run: () => openPop("profile", {}) },
@@ -249,7 +290,6 @@ export function Palette() {
 }
 
 // ---- first run (§8, §11.9) -----------------------------------------------------------------------
-
 export function Teach() {
   const b = boot.value!;
   if (b.settings.onboarded) return null;

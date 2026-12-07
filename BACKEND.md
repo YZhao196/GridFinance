@@ -4,10 +4,10 @@ The Qt-free half of the app: `store/`, `engine/`, `hooks/`, and the packages bui
 them for statement ingestion, live feeds, categorisation, the LLM assistant, MCP, the
 read-only SQL console, the local HTTP API and the AI Finance Manager migration.
 
-**Status, 2026-11-24: the frontend is still absent, by design.** Every user-facing feature
-of the former AI Finance Manager now has a backend implementation (§10); none of it has a
-screen yet. References below to `ui/`, to `--shot` and to the widget catalogue describe the
-*reference frontend that was deleted* — kept because they record decisions worth reusing,
+**Status, 2026-12-07: implemented.** The Preact frontend lives in `frontend/` and builds
+into `finance_tool/static/`. References below to `ui/`, to `--shot` and to the widget
+catalogue describe the *reference frontend that was deleted* — kept because they record
+decisions worth reusing,
 not because that code is still here.
 
 Written 2026-10-07 against schema v1; §10 records the extensions through schema v4. This
@@ -1338,8 +1338,8 @@ Recorded because these are judgement calls, not transcription.
 | Does importing run the LLM categoriser? | No — never | A dropped file must not spend money or block on a network call. Classification is an explicit follow-up command; unclassified rows stay visible as uncategorised. |
 | What is a transfer? | Equal-and-opposite rows in **different** accounts within 3 days, at least $1, matched one-to-one | A maximum matching rather than first-come pairing, so one large row cannot consume the partner a smaller pair needed. User- and rule-set categories are never overwritten. |
 | Are provider category hints trusted? | Only on an exact taxonomy match, and never on transfers or `Uncategorised` | A feed's category is a guess from someone else's vocabulary; it must not become a transfer that vanishes from spend, or an "uncategorised" label that hides a row from review. |
-| Where does the assistant's authority stop? | `Settings.ai_writes`, default on, and a `before-ai` revision | The model can be wrong; the revision makes a bad tool call an undo rather than a loss. With writes off every mutating tool refuses and the model is told so. |
-| How is the PIN stored? | A SHA-256 hash in `secrets.json`, never the PIN | The HTTP API compares a hash; nothing recoverable is written down. |
+| Where does the assistant's authority stop? | `Settings.ai_writes`, default **off**, `ai_confirm` default **on**, and a `before-ai` revision | The model can be wrong; the revision makes a bad tool call an undo rather than a loss. With writes off every mutating tool refuses and the model is told so. Tools in `ai_tools_off` are refused inside `execute_tool`, not just hidden from the chat. |
+| How is the PIN stored? | A salted PBKDF2-SHA256 hash in `secrets.json`, never the PIN | The bridges compare a hash; older unsalted SHA-256 hashes still verify until the PIN is changed. Five wrong attempts lock the surface for five minutes. |
 | Does the HTTP API write? | No | It exists to expose the read-only CDR shape to another local tool. Every route opens the store with `create=False` and a request that would need a write is a 404/503, not an action. |
 | How does the AFM migration handle a foreign or partial database? | Refuse before writing | A migration that half-imports is worse than one that does not start. Missing required tables, unreadable rows, or a destination holding any data all stop it, and `--dry-run` lists the same refusals. |
 
@@ -1565,8 +1565,9 @@ hash_pin(pin) / Api / make_server(...) / serve(*, data_dir=None, pin_hash=None,
 A stdlib `ThreadingHTTPServer` on the loopback interface only, exposing the read-only
 CDR-shaped endpoints — `/cds-au/v1/discovery/status`, `/cds-au/v1/banking/accounts`, and
 per account `/balance` and `/transactions` with paging — plus `/health`. An account may be
-addressed by its external id or as `acc_<id>`. The PIN is compared as a SHA-256 hash from
-`secrets.app_pin_hash`, via bearer token or cookie. Each request opens the store with
+addressed by its external id or as `acc_<id>`. A PIN is mandatory: it is compared as a
+salted PBKDF2-SHA256 hash from `secrets.app_pin_hash` (legacy SHA-256 hashes still verify
+until changed), via `Authorization: Bearer` or `X-PIN`. Each request opens the store with
 `create=False`; a missing, corrupt or busy store is a 503 rather than an empty answer, and
 paging preserves the caller's filters. It never writes.
 

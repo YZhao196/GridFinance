@@ -12,7 +12,7 @@ from finance_tool.store.entities import Account, Settings, StoreDocument, Transa
 from finance_tool.store.store import Store
 
 TODAY = date(2026, 11, 1)
-PIN = "1234"
+PIN = "12345678"
 
 
 class FakeProvider:
@@ -55,7 +55,7 @@ def test_health_is_open_and_the_rest_needs_the_pin(tmp_path):
         api.get("/context", {})
     assert caught.value.status == 401
     with pytest.raises(bridge.ApiError) as caught:
-        api.get("/context", {"X-PIN": "9999"})
+        api.get("/context", {"X-PIN": "99999999"})
     assert caught.value.status == 401
 
 

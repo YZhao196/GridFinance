@@ -266,6 +266,8 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
                  today: date, now: datetime | None = None, actor: str = "ai",
                  approved: bool = False) -> str:
     args = args or {}
+    if name in set(getattr(store.settings, "ai_tools_off", []) or []):
+        return _json({"error": "That tool is turned off in Settings."})
     if name in WRITE_TOOLS and not store.settings.ai_writes:
         return _json({"error": "The assistant is read-only. Turn on 'Allow ledger "
                                "edits' in Settings to let it categorise or annotate."})
@@ -600,6 +602,8 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             match_type = str(args.get("match_type") or "contains").lower()
             if match_type not in MATCH_TYPES:
                 return _json({"error": f"unknown match type {match_type!r}"})
+            if match_type == "regex" and not cat.is_safe_regex(pattern):
+                return _json({"error": "that regex is too complex or unsafe to run"})
             rule = Rule(id=new_id("rules"), match=pattern, category=category,
                         priority=10, name=f"AI: {pattern} -> {category}",
                         match_type=match_type)

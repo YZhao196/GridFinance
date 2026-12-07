@@ -51,6 +51,12 @@ def _load_xml(raw: str) -> ET.Element:
     if "<Document" not in text and "<BkToCstmrStmt" not in text:
         raise ValueError("not a CAMT.053 document: no <Document> element found")
 
+    # A statement has no business declaring entities or an external DTD. Refusing both
+    # removes the entity-expansion class of denial of service before ElementTree sees it.
+    lowered = text.casefold()
+    if "<!doctype" in lowered or "<!entity" in lowered:
+        raise ValueError("CAMT.053 statements may not declare a DOCTYPE or entities")
+
     # Drop the XML declaration so ElementTree accepts odd encodings.
     start = text.find("<")
     if start != -1 and text[start:start + 5].lower() == "<?xml":

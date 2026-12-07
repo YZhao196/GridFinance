@@ -16,7 +16,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from finance_tool.engine import importers as imp
 from finance_tool.store.entities import Account, Rule
@@ -83,6 +84,18 @@ class Transport(Protocol):
                 headers: dict[str, str] | None = None) -> Response: ...
 
 
+class _SameHostRedirect(HTTPRedirectHandler):
+    """Never carry a bearer key to a different host after a redirect."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(req.full_url).hostname != urlsplit(newurl).hostname:
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = build_opener(_SameHostRedirect)
+
+
 class UrllibTransport:
     """The real one: stdlib only, no new dependency (§22)."""
 
@@ -93,7 +106,7 @@ class UrllibTransport:
                 headers: dict[str, str] | None = None) -> Response:
         request = Request(url, data=data, headers=headers or {}, method=method)
         try:
-            with urlopen(request, timeout=self.timeout) as handle:
+            with _OPENER.open(request, timeout=self.timeout) as handle:
                 return Response(status=handle.status, body=handle.read(),
                                 headers=dict(handle.headers))
         except HTTPError as exc:

@@ -53,6 +53,7 @@ def _install_fake(monkeypatch):
 
 def _store(tmp_path, **settings):
     settings.setdefault("ai_writes", True)
+    settings.setdefault("ai_confirm", False)
     return Store(data_dir=tmp_path, doc=StoreDocument(
         accounts=[Account(id="a_1", name="Everyday", kind="transaction",
                           balance=100.0, currency="AUD")],

@@ -1,15 +1,19 @@
 Copyright (c) 2026 Yong Zhao. All rights reserved.
 
-This software, its source code and its documentation are proprietary and
-confidential. No part of them may be copied, modified, merged, published,
-distributed, sublicensed, sold or used to create derivative works without the
-prior written permission of the copyright holder.
+Use of the compiled GridFinance application is governed by TERMS.md. No part of
+the source code may be copied, modified, merged, published, distributed,
+sublicensed, sold or used to create derivative works without the prior written
+permission of the copyright holder. Publishing this repository does not grant a
+licence to its source code.
 
-The software is provided "as is", without warranty of any kind, express or
-implied, including but not limited to the warranties of merchantability,
-fitness for a particular purpose and noninfringement. In no event shall the
-copyright holder be liable for any claim, damages or other liability, whether
-in an action of contract, tort or otherwise, arising from, out of or in
-connection with the software or its use.
+Third-party components distributed with the application remain under their own
+licences; see THIRD_PARTY_NOTICES.md and the licenses/ directory.
 
-No licence or other right is granted by the publication of this repository.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
+IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE,
+EXCEPT TO THE EXTENT MANDATORY LAW (INCLUDING THE AUSTRALIAN CONSUMER LAW)
+PROVIDES OTHERWISE.

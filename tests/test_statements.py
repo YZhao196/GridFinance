@@ -5,6 +5,8 @@ import sys
 import types
 from datetime import date
 
+import pytest
+
 from finance_tool.engine import importers as imp
 from finance_tool.engine import statements as st
 
@@ -386,3 +388,10 @@ def test_csv_rows_get_a_merchant_and_a_format():
 
     assert parsed.format == "csv"
     assert parsed.rows[0].merchant == "Coles Northland"
+
+
+def test_camt_refuses_doctypes_and_entities():
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        st._load_xml('<!DOCTYPE x [<!ENTITY y "z">]><Document/>')
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        st._load_xml('<Document><!ENTITY y "z"></Document>')

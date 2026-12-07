@@ -108,6 +108,7 @@ export function ChatPop({ pop }: { pop: Pop }) {
         {busy && <div class="msg assistant"><Busy>Waiting for the assistant…</Busy></div>}
         <Proposals />
         {err && <Banner kind="err" action={<Button small onClick={() => send(lastSent || draft)}>Retry</Button>}>The provider returned: {err}</Banner>}
+        <div class="label">AI can be wrong. Verify figures before acting; this is not financial advice.</div>
         <div ref={endRef} />
       </div>
       <div class="composer">

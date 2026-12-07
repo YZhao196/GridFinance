@@ -70,8 +70,17 @@ class Revision:
         return f"{self.size / 1024:.0f} KB"
 
 
+_SAFE_REASON = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def clean_reason(reason: str) -> str:
+    """A reason is a filename component, never a path. Keep it short and boring."""
+    cleaned = _SAFE_REASON.sub("-", str(reason or "")).strip("-")[:60]
+    return cleaned or "manual"
+
+
 def name_for(when: datetime, reason: str) -> str:
-    return f"store-{when.strftime(STAMP_FORMAT)}-{reason}.db"
+    return f"store-{when.strftime(STAMP_FORMAT)}-{clean_reason(reason)}.db"
 
 
 def unique_path(backups_dir: Path, when: datetime, reason: str) -> Path:
@@ -81,13 +90,16 @@ def unique_path(backups_dir: Path, when: datetime, reason: str) -> Path:
     would share a path and the second would silently overwrite the first — which is the
     one thing a backup must never do.
     """
+    root = backups_dir.resolve()
     base = name_for(when, reason)
-    candidate = backups_dir / base
+    candidate = (root / base).resolve()
+    if root not in candidate.parents:
+        raise ValueError("the revision reason would place the snapshot outside backups")
     if not candidate.exists():
         return candidate
     stem, suffix = base[:-len(".db")], ".db"
     for counter in range(2, 1000):
-        candidate = backups_dir / f"{stem}-{counter}{suffix}"
+        candidate = root / f"{stem}-{counter}{suffix}"
         if not candidate.exists():
             return candidate
     return backups_dir / f"{stem}-{when.strftime('%f')}{suffix}"

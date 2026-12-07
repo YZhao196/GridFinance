@@ -882,6 +882,7 @@ function AIChat({ h }: BodyProps) {
       <div class="row" style={{ gap: 6, overflow: "hidden", flex: "none" }}>
         {starters.map((s) => <button class="suggest" key={s} disabled={!ready || busy} onClick={() => send(s)}>{s}</button>)}
       </div>
+      <div class="label" style={{ flex: "none" }}>AI can be wrong; not financial advice.</div>
       <div class="composer-box">
         <button class="chat-plus" aria-label="Tools" title="Tools" onClick={openTools}>+</button>
         <input value={draft} disabled={!ready} data-chat-input placeholder={ready ? "Ask, or tell me what to change" : "Set up a provider in Settings to chat"} aria-label="Ask the assistant"

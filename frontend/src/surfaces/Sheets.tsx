@@ -145,7 +145,7 @@ export function SheetsPage() {
           <Button kind="ghost" onClick={() => setPicked(new Set())}>Clear</Button>
         </div>
       )}
-      {err && <div style={{ padding: "8px 32px" }}><Banner kind="err">{err}</Banner></div>}
+      {err && <div style={{ padding: "8px var(--pad-window)" }}><Banner kind="err">{err}</Banner></div>}
       <div class="sheets-body">
         <div class="grid sheet-box" style={{ flex: 1, minHeight: 0 }} role="table" ref={wrap}>
           <div class="grid-head" style={{ gridTemplateColumns: template }} role="row">

@@ -5,12 +5,31 @@ export class ApiError extends Error {
   }
 }
 
+/** The launcher puts a fresh token in the URL fragment; keep it in this tab only. */
+function readToken(): string {
+  try {
+    const fromHash = new URLSearchParams(location.hash.replace(/^#/, "")).get("token");
+    if (fromHash) {
+      sessionStorage.setItem("gridfinance.token", fromHash);
+      history.replaceState(null, "", location.pathname + location.search);
+      return fromHash;
+    }
+    return sessionStorage.getItem("gridfinance.token") ?? "";
+  } catch {
+    return "";
+  }
+}
+const TOKEN = readToken();
+
 async function request<T>(method: string, url: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, {
       method,
-      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+      headers: {
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...(TOKEN ? { "X-GridFinance-Token": TOKEN } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
@@ -26,7 +45,9 @@ async function request<T>(method: string, url: string, body?: unknown, signal?: 
     /* a non-JSON body is reported below */
   }
   if (!res.ok) {
-    const message = (data as { error?: string } | null)?.error ?? `The server answered ${res.status}.`;
+    const message = res.status === 401
+      ? "This window is not authorised. Open GridFinance from its launcher."
+      : (data as { error?: string } | null)?.error ?? `The server answered ${res.status}.`;
     throw new ApiError(res.status, message);
   }
   return data as T;
@@ -130,9 +151,12 @@ export interface Bootstrap {
   custom_tiles: { id: string; title: string; kind: string; sql: string; value_column: string; label_column: string; x_column: string; y_column: string; unit: string }[];
   ai: { provider: string; model: string; configured: boolean; reason: string | null; writes: boolean; confirm: boolean; proposals: { id: string; tool: string; args: Record<string, any>; at: string }[] };
   secrets: Record<string, boolean>;
+  secrets_broken: string[];
+  secrets_plain: string[];
   notes: string[];
   read_only: boolean;
   data_dir: string;
+  data_warning: string;
   afm_found: boolean;
   version: number;
 }

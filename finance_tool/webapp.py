@@ -12,11 +12,13 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hmac
 import types
 import typing
 import json
 import mimetypes
 import re
+import secrets as _secrets
 import sys
 import threading
 import time
@@ -45,7 +47,7 @@ from finance_tool.hooks import views as hookviews
 from finance_tool.hooks.cache import HookCache
 from finance_tool.hooks.scope import ACCOUNT_SCOPED
 from finance_tool.hooks.types import HookContext, WidgetData
-from finance_tool.httpapi import hash_pin
+from finance_tool.httpapi import hash_pin, verify_pin
 from finance_tool.llm import factory
 from finance_tool.llm.base import LLMError
 from finance_tool.store import codec
@@ -57,6 +59,26 @@ from finance_tool.store.store import Store, StoreError, new_id
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8000
 MAX_BODY = 64 * 1024 * 1024          # statements arrive base64-encoded
+MAX_CONNECTIONS = 32
+
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL",
+                   *(f"COM{i}" for i in range(1, 10)),
+                   *(f"LPT{i}" for i in range(1, 10))}
+
+
+def _safe_upload_name(value: object) -> str:
+    """Take only the basename, strip Windows-hostile characters and device names."""
+    name = str(value or "statement").replace("\\", "/").rsplit("/", 1)[-1]
+    name = "".join(ch for ch in name if ch.isprintable() and ch not in '<>:"|?*')
+    name = name.strip().rstrip(". ")
+    if not name or name in {".", ".."}:
+        return "statement"
+    if name.split(".", 1)[0].upper() in _RESERVED_NAMES:
+        name = f"upload-{name}"
+    if len(name) > 180:
+        stem, dot, suffix = name.rpartition(".")
+        name = (stem[:160] if stem else name[:160]) + (dot + suffix[:20] if dot else "")
+    return name or "statement"
 
 # Tables the UI may write through the generic entity routes. Reviews, imports, messages
 # and the audit log are written only by the engine, never edited by hand.
@@ -235,9 +257,12 @@ class WebApp:
             "ai": {**status, "writes": store.settings.ai_writes, "confirm": store.settings.ai_confirm,
                    "proposals": list(store.__dict__.get("proposals", []))},
             "secrets": sources,
+            "secrets_broken": sorted(secrets.broken),
+            "secrets_plain": sorted(secrets.plaintext),
             "notes": list(store.notes),
             "read_only": store.read_only,
             "data_dir": str(self.data_dir),
+            "data_warning": paths.data_warning(self.data_dir),
             "afm_found": self._afm_path() is not None,
             "version": store.version,
         }
@@ -415,6 +440,9 @@ class WebApp:
         except (TypeError, ValueError, KeyError) as exc:
             raise ApiError(400, f"That {table[:-1] if table.endswith('s') else table} "
                                 f"could not be read: {exc}") from exc
+        if table == "rules" and (getattr(entity, "match_type", "") or "").lower() == "regex" \
+                and not cat.is_safe_regex(getattr(entity, "match", "")):
+            raise ApiError(400, "That regex is too complex or unsafe to run.")
         if table == "custom_tiles":
             try:
                 customtiles.run_tile(self.store, entity)
@@ -716,7 +744,7 @@ class WebApp:
         processed = self.data_dir / "statements" / "processed"
         written: list[tuple[Path, str | None]] = []
         for entry in body.get("files") or []:
-            name = Path(str(entry.get("name") or "statement")).name
+            name = _safe_upload_name(entry.get("name"))
             try:
                 data = base64.b64decode(entry.get("data") or "", validate=True)
             except ValueError:
@@ -977,12 +1005,12 @@ class WebApp:
     def pin_set(self, body: dict) -> dict:
         secrets = self.secrets()
         pin, current = str(body.get("pin") or ""), str(body.get("current") or "")
-        if secrets.app_pin_hash and hash_pin(current) != secrets.app_pin_hash:
+        if secrets.app_pin_hash and not verify_pin(current, secrets.app_pin_hash):
             raise ApiError(403, "The current PIN is not right.")
         if not pin:                                          # removing it
             secrets.app_pin_hash = None
-        elif not re.fullmatch(r"\d{4,12}", pin):
-            raise ApiError(400, "A PIN is 4 to 12 digits.")
+        elif not re.fullmatch(r"\d{8,32}", pin):
+            raise ApiError(400, "A PIN is 8 to 32 digits.")
         else:
             secrets.app_pin_hash = hash_pin(pin)
         save_secrets(secrets, self.secrets_file)
@@ -1135,14 +1163,44 @@ def _routes(app: WebApp) -> list[Route]:
     ]
 
 
+class _BoundedHTTPServer(ThreadingHTTPServer):
+    """Bound the number of concurrent request threads a local client can create."""
+
+    daemon_threads = True
+
+    def __init__(self, *args, **kwargs):
+        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
+
+
 class Server:
     """Owns the worker thread and the socket."""
 
     def __init__(self, data_dir: Path, *, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                  today: date | None = None, static_dir: Path | None = None,
-                 store_factory: Callable[[], Store] | None = None):
+                 store_factory: Callable[[], Store] | None = None, token: str | None = None):
         if host not in {"127.0.0.1", "localhost", "::1"}:
             raise ValueError("the web app binds to loopback only")
+        # Every launch gets a fresh secret. The launcher opens the browser with it in the
+        # fragment, so a local process cannot call the write-capable API just by finding
+        # the port; it would have to read the token out of the browser.
+        self.token = token or _secrets.token_urlsafe(32)
         self.static_dir = Path(static_dir) if static_dir else STATIC_DIR
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="store")
         # The store must be opened on the thread that will use it.
@@ -1151,11 +1209,16 @@ class Server:
                            store=store_factory() if store_factory else None)).result()
         self.routes = _routes(self.app)
         handler = type("Handler", (_Handler,), {"server_ref": self})
-        self.httpd = ThreadingHTTPServer((host, port), handler)
+        self.httpd = _BoundedHTTPServer((host, port), handler)
 
     @property
     def port(self) -> int:
         return self.httpd.server_address[1]
+
+    @property
+    def url(self) -> str:
+        """The launch URL, with the per-launch token in the fragment."""
+        return f"http://127.0.0.1:{self.port}/#token={self.token}"
 
     def dispatch(self, method: str, path: str, body: dict) -> tuple[int, Any]:
         parts = urlsplit(path)
@@ -1193,6 +1256,7 @@ class Server:
 
 
 class _Handler(BaseHTTPRequestHandler):
+    timeout = 15
     server_ref: Server
 
     def _send(self, status: int, payload: Any) -> None:
@@ -1213,7 +1277,12 @@ class _Handler(BaseHTTPRequestHandler):
         return host in {"127.0.0.1", "localhost", "::1"}
 
     def _body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "the request length is not a number") from None
+        if length < 0:
+            raise ApiError(400, "the request length is not valid")
         if length > MAX_BODY:
             raise ApiError(413, "request too large")
         raw = self.rfile.read(length) if length else b""
@@ -1228,6 +1297,10 @@ class _Handler(BaseHTTPRequestHandler):
         return payload
 
     def _api(self, method: str) -> None:
+        token = self.headers.get("X-GridFinance-Token") or ""
+        if not hmac.compare_digest(token, self.server_ref.token):
+            return self._send(401, {"error": "This window is not authorised. "
+                                             "Open GridFinance from its launcher."})
         if not self._origin_ok():
             return self._send(403, {"error": "cross-origin requests are refused"})
         try:
@@ -1313,7 +1386,7 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as exc:
         print(f"could not start on port {args.port}: {exc}", file=sys.stderr)
         return 1
-    url = f"http://127.0.0.1:{server.port}"
+    url = server.url
     print(f"GridFinance on {url}  (data: {data_dir})")
     if not args.no_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
