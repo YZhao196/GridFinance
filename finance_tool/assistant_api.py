@@ -119,9 +119,11 @@ class Api:
                 loaded = load_secrets(self._secret_file())
                 config = factory.resolve(store, loaded)
                 models: list[str] = []
-                if config["provider"] == "ollama":
+                if config["provider"]:
                     try:
-                        models = factory.list_models("ollama", config["base_url"])
+                        models = factory.list_models(config["provider"],
+                                                     config["base_url"],
+                                                     api_key=config["api_key"])
                     except LLMError as exc:
                         raise ApiError(503, str(exc)) from exc
                 return 200, {

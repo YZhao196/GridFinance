@@ -97,14 +97,56 @@ def test_ollama_models_are_discovered_from_tags():
     ]}).encode()
 
     models = factory.list_models("ollama", "http://ollama:11434/v1",
-                                 opener=lambda url: payload)
+                                 opener=lambda url, headers: payload)
 
     assert models == ["llama3.1:latest", "qwen2.5:7b"]
-    assert factory.list_models("openai") == []
+    assert factory.list_models("mystery") == []
+
+
+def test_openai_compatible_models_use_the_key_and_base_url():
+    payload = json.dumps({"data": [{"id": "model-b"}, {"id": "model-a"}]}).encode()
+    seen = {}
+
+    def opener(url, headers):
+        seen.update(url=url, auth=headers.get("Authorization"))
+        return payload
+
+    models = factory.list_models("custom", "https://api.example.com/v1",
+                                 api_key="k", opener=opener)
+
+    assert models == ["model-a", "model-b"]
+    assert seen == {"url": "https://api.example.com/v1/models", "auth": "Bearer k"}
+
+
+def test_anthropic_models_use_its_own_endpoint_and_headers():
+    payload = json.dumps({"data": [{"id": "claude-test"}]}).encode()
+    seen = {}
+
+    def opener(url, headers):
+        seen.update(url=url, key=headers.get("x-api-key"),
+                    version=headers.get("anthropic-version"))
+        return payload
+
+    models = factory.list_models("anthropic", api_key="k", opener=opener)
+
+    assert models == ["claude-test"]
+    assert seen["url"] == "https://api.anthropic.com/v1/models?limit=100"
+    assert seen["key"] == "k"
+
+
+def test_a_custom_endpoint_needs_a_base_url():
+    store = _store(ai_provider="custom", ai_model="model")
+
+    status = factory.provider_status(store, Secrets(llm_custom="k"))
+    assert status["configured"] is False
+    assert "base URL" in status["reason"]
+
+    store.settings.ai_base_url = "https://api.example.com/v1"
+    assert factory.resolve(store, Secrets(llm_custom="k"))["configured"] is True
 
 
 def test_an_unreachable_ollama_is_a_clear_error():
-    def refuse(url):
+    def refuse(url, headers):
         raise OSError("connection refused")
 
     with pytest.raises(base.LLMError, match="Could not reach Ollama at http://ollama:11434"):

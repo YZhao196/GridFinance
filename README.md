@@ -3,7 +3,7 @@
 [![CI](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml/badge.svg)](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml)
 
 A local-first personal budgeting app: a recurring plan, a reconciled ledger, and the
-dashboard that reads them. **Version 0.3.1 (beta); Windows.**
+dashboard that reads them. **Version 0.3.2 (beta); Windows.**
 
 **Run it:** `python -m finance_tool.webapp` opens the app in your browser (loopback only,
 no Node needed). Add `--demo` for a throwaway copy of the demo data. The frontend is
@@ -54,6 +54,51 @@ python -m pip install -e ".[all]"
 | `mcp` | `mcp` | the MCP server does not start; everything else works |
 | `dev` | `pytest` | — |
 
+## Windows app and installer
+
+`scripts/build_windows.ps1` produces a self-contained app and a per-user installer:
+
+```powershell
+scoop bucket add extras
+scoop install extras/inno-setup osslsigncode
+.\scripts\build_windows.ps1
+```
+
+Outputs are `dist\GridFinance\` (the app, Python included), `dist\GridFinance-<version>-setup.exe`
+and `dist\SHA256SUMS.txt`. The installer needs no administrator rights, adds a Start Menu
+shortcut, keeps `data\` beside the executable, and its uninstaller removes only the program
+— your ledger and keys stay. Signed by default with a development certificate; see
+[Signing](#signing) for what Windows will and will not trust.
+
+### Signing
+
+The build signs `GridFinance.exe` and the installer with Authenticode. With no certificate
+it creates a self-signed development certificate under `build\win\signing\` (git-ignored):
+the signature is real, but Windows on any other machine does not trust the root and
+SmartScreen still warns.
+
+For a trusted signature, pass a CA-issued code-signing certificate:
+
+```powershell
+.\scripts\build_windows.ps1 -Pfx C:\certs\gridfinance.pfx -PfxPassword $env:GRIDFINANCE_PFX_PASSWORD
+```
+
+What is available in 2026:
+
+- **OV code-signing certificate** (individual or organisation). Since 2023 the private key
+  must live on a hardware token or in a cloud HSM, so pick a provider that supports cloud
+  signing or a token. Certum and SSL.com issue to individuals; expect roughly
+  US$100–200/year for cloud/OV plans. Ranges vary; check current pricing.
+- **EV** certificates no longer bypass SmartScreen either — both OV and EV build reputation
+  from downloads. EV is only worth it for drivers/procurement.
+- **Azure Trusted Signing (Microsoft Artifact Signing)** does public-trust signing for
+  organisations in Australia (registered business required, ~US$10/month plus Azure
+  subscription); individuals are limited to the US and Canada.
+- **Microsoft Store (MSIX)** signs the package for you, but means store packaging and review.
+
+Expect SmartScreen to warn until a trusted certificate is used *and* the download has some
+reputation; signing removes “Unknown publisher”, not every warning on day one.
+
 ## Test
 
 ```powershell
@@ -66,7 +111,10 @@ finally checks that the built frontend is committed and that a wheel ships a run
 
 ## Where data lives
 
-Everything is under `data/` beside the checkout (beside the executable in a built app):
+Everything is under `data/`: beside the checkout when run from source, beside the
+executable in the built app, and in `%LOCALAPPDATA%\GridFinance\data` (or the platform
+equivalent) when installed from a wheel — never inside `site-packages`, which an upgrade
+owns.
 
 ```
 data/
@@ -97,7 +145,20 @@ one record in the import history even when it failed. Re-importing the same file
 nothing. A statement that does not name its account is placed by masked number or unique
 name, and refused if the answer is ambiguous.
 
-## Local models with Ollama
+## Models: external BYOK or local Ollama
+
+The assistant works with an external provider and your own API key, or with a local Ollama
+server. Settings → Assistant offers **Anthropic**, **OpenAI**, **DeepSeek**, **OpenRouter**,
+**Custom (OpenAI-compatible)** and **Ollama (local)**. For any of them, *List models* reads
+the provider's catalogue with your saved key (Ollama reads its local `/api/tags`); a custom
+endpoint needs its base URL and key first. Keys are encrypted at rest and only sent to the
+provider you chose.
+
+A custom endpoint is any OpenAI-compatible gateway — Groq, Together, vLLM, LM Studio, a
+company proxy. Set the base URL (for example `https://api.groq.com/openai/v1`), paste the
+key and pick a model from *List models* or type it.
+
+### Local models with Ollama
 
 Ollama is a first-class provider: no key, no cloud call. Install Ollama, pull a
 tool-capable model, then point GridFinance at it:
@@ -110,10 +171,9 @@ ollama pull llama3.1
 python -c "from finance_tool.store.store import Store; s = Store.load(); s.settings.ai_provider = 'ollama'; s.settings.ai_model = 'llama3.1'; s.settings.ai_base_url = 'http://localhost:11434'; s.save(); s.close()"
 ```
 
-The Settings → Assistant provider list offers **Ollama** with a *List models* action (it
-reads `/api/tags`); a base URL with or without `/v1` is accepted and normalised. Leave the
-key empty. The same provider serves chat, classification, the AI tiles, MCP
-`ask_finance_assistant` and the assistant API's `/ask` and `/models`.
+A base URL with or without `/v1` is accepted and normalised. Leave the key empty. The same
+provider serves chat, classification, the AI tiles, MCP `ask_finance_assistant` and the
+assistant API's `/ask` and `/models`.
 
 Models without tool support can still classify, but the assistant's tools need a model that
 supports them; the error names the model rather than failing silently.

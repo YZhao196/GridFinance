@@ -33,6 +33,7 @@ SECRET_KEYS = (
     "llm_openai",
     "llm_deepseek",
     "llm_openrouter",
+    "llm_custom",
     "feed_redbark",
     "app_pin_hash",
 )
@@ -108,6 +109,7 @@ class Secrets:
     llm_openai: str | None = None
     llm_deepseek: str | None = None
     llm_openrouter: str | None = None
+    llm_custom: str | None = None
     feed_redbark: str | None = None
     app_pin_hash: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)

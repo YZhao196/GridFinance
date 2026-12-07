@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.2 — 2026-12-07
+
+- **Windows app and installer.** `scripts/build_windows.ps1` builds a self-contained
+  PyInstaller app (Python, the frontend, PDF import, the AI SDKs and MCP) and an Inno Setup
+  per-user installer with a Start Menu shortcut. Data lives beside the executable and
+  survives uninstall. Both files are Authenticode-signed; with no certificate the build
+  self-signs, and `-Pfx` accepts a CA-issued certificate.
+- **Bring your own external models.** The assistant now offers Anthropic, OpenAI, DeepSeek,
+  OpenRouter, a **Custom (OpenAI-compatible)** endpoint and local Ollama. *List models*
+  reads each provider's catalogue with your saved key, not just Ollama's.
+- **Installed wheels keep data out of site-packages.** A pip install now stores data in
+  `%LOCALAPPDATA%\GridFinance` (or the platform equivalent), so upgrades and uninstalls
+  cannot take the ledger with the code. Checkouts still keep `data/` in the repository.
+- **Docs and tests.** Provider discovery, custom-endpoint validation and the installed
+  data-path rule are covered by tests.
+
 ## 0.3.1 — 2026-12-07
 
 - **Licence file.** The proprietary "all rights reserved" terms now ship as `LICENSE`

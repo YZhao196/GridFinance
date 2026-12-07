@@ -91,7 +91,7 @@ def test_context_hooks_and_tiles_are_readable(tmp_path):
 def test_models_endpoint_reports_ollama_models(tmp_path, monkeypatch):
     _store(tmp_path, ai_provider="ollama", ai_model="llama3.1")
     monkeypatch.setattr(bridge.factory, "list_models",
-                        lambda provider, base_url: ["llama3.1:latest"])
+                        lambda provider, base_url, **_: ["llama3.1:latest"])
     api = _api(tmp_path)
 
     status, payload = api.get("/models", {"X-PIN": PIN})

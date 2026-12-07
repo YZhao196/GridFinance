@@ -124,26 +124,35 @@ function Feeds() {
   );
 }
 
-const PROVIDERS = ["anthropic", "openai", "deepseek", "openrouter", "ollama"];
+const PROVIDERS: [string, string][] = [
+  ["anthropic", "Anthropic"],
+  ["openai", "OpenAI"],
+  ["deepseek", "DeepSeek"],
+  ["openrouter", "OpenRouter"],
+  ["custom", "Custom (OpenAI-compatible)"],
+  ["ollama", "Ollama (local)"],
+];
+const providerLabel = (id: string) => PROVIDERS.find(([v]) => v === id)?.[1] ?? id;
 function Assistant() {
   const b = boot.value!, s = b.settings;
   const [models, setModels] = useState<string[]>([]);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const local = s.ai_provider === "ollama";
+  const custom = s.ai_provider === "custom";
   const listModels = async () => { try { setModels((await api.get<{ models: string[] }>("/api/ai/models")).models); } catch (e) { toast(errorText(e)); } };
   return (
     <>
       <h3>Assistant</h3>
       <Banner kind={b.ai.configured ? "ok" : "warn"}>{b.ai.configured ? `Ready: ${b.ai.provider}, ${b.ai.model}.` : b.ai.reason}</Banner>
-      <Field label="Provider"><Select label="Provider" value={s.ai_provider} onChange={(v) => patch({ ai_provider: v })} options={[{ id: "", label: "Choose a provider" }, ...PROVIDERS.map((p) => ({ id: p, label: p }))]} /></Field>
-      <Field label="Model" help={local ? "List models reads them from your Ollama server." : undefined}>
-        <div class="row"><div class="grow"><CommitInput value={s.ai_model} placeholder="Model name" onCommit={(v) => patch({ ai_model: v })} /></div>{local && <Button small onClick={listModels}>List models</Button>}</div>
+      <Field label="Provider"><Select label="Provider" value={s.ai_provider} onChange={(v) => patch({ ai_provider: v })} options={[{ id: "", label: "Choose a provider" }, ...PROVIDERS.map(([id, label]) => ({ id, label }))]} /></Field>
+      <Field label="Model" help={local ? "List models reads them from your Ollama server." : s.ai_provider ? "List models reads them from the provider with your saved key." : undefined}>
+        <div class="row"><div class="grow"><CommitInput value={s.ai_model} placeholder="Model name" onCommit={(v) => patch({ ai_model: v })} /></div>{s.ai_provider && <Button small onClick={listModels}>List models</Button>}</div>
         {models.length > 0 && <div class="row" style={{ flexWrap: "wrap" }}>{models.map((m) => <button key={m} class="chip" style={{ border: 0, cursor: "pointer" }} onClick={() => patch({ ai_model: m })}>{m}</button>)}</div>}
       </Field>
       <Field label="Reasoning effort"><Select label="Effort" value={s.ai_effort} onChange={(v) => patch({ ai_effort: v })} options={[{ id: "", label: "Default" }, ...["low", "medium", "high"].map((e) => ({ id: e, label: e }))]} /></Field>
-      <Field label="Base URL" help={local ? "With or without /v1." : "Leave empty for the provider's own address."}><CommitInput value={s.ai_base_url} onCommit={(v) => patch({ ai_base_url: v })} /></Field>
-      {!local && s.ai_provider && <Secret name={`llm_${s.ai_provider}`} label={`${s.ai_provider} API key`} />}
+      <Field label="Base URL" help={custom ? "Required: the OpenAI-compatible endpoint, e.g. https://api.groq.com/openai/v1." : local ? "With or without /v1." : "Leave empty for the provider's own address; set it for a gateway or proxy."}><CommitInput value={s.ai_base_url} onCommit={(v) => patch({ ai_base_url: v })} /></Field>
+      {!local && s.ai_provider && <Secret name={`llm_${s.ai_provider}`} label={`${providerLabel(s.ai_provider)} API key`} />}
       <div class="row"><Button disabled={busy || !s.ai_provider} onClick={async () => { setBusy(true); try { setTest(await api.post("/api/ai/test", {})); } catch (e) { setTest({ ok: false, text: errorText(e) }); } finally { setBusy(false); } }}>{busy ? <Busy>Testing</Busy> : "Test key"}</Button>{test && <span class={test.ok ? "pos" : "neg"}>{test.ok ? `Works: ${test.text}` : `Failed: ${test.text}`}</span>}</div>
       <Field label="What the assistant may change" help="Read-only never edits. Ask first shows each change for you to approve. Auto applies changes and audits them."><ModeSeg /></Field>
       <Field label={`Review threshold: ${Math.round(s.review_threshold * 100)}%`} help="Suggestions below this confidence go to Pending.">

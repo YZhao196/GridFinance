@@ -1,17 +1,20 @@
 """Where things live on disk (§8).
 
-One ``data/`` directory beside the app, created on first run.
+One ``data/`` directory, created on first run:
 
-**Frozen, "beside the app" means beside the executable.** A one-file build unpacks the
-program into a temporary directory and deletes it when the process exits, so an app that
-worked out its own location from `__file__` would put the store in there and throw the
-user's data away every time they closed the window. That is the single worst thing this
-program could do, so the writable location and the read-only one are separate questions
-with separate answers.
+- **From a checkout**, beside the package (the repository root).
+- **From a built app**, beside the executable. A one-file build unpacks the program into a
+  temporary directory, so deriving the store from ``__file__`` would throw the user's data
+  away on exit; the executable's own folder is the writable one.
+- **From an installed wheel**, never inside ``site-packages``. A pip upgrade or uninstall
+  owns that directory, so the store lives in the user's data folder instead:
+  ``%LOCALAPPDATA%\\GridFinance`` on Windows, ``~/Library/Application Support/GridFinance``
+  on macOS and ``$XDG_DATA_HOME`` (or ``~/.local/share``) on Linux.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -21,11 +24,29 @@ def is_frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def _user_data_root() -> Path:
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    return Path(base) / "GridFinance"
+
+
+def _source_or_user_root(package_dir: Path) -> Path:
+    """The repository root for a checkout; the user data folder for an installed wheel."""
+    root = package_dir.parent
+    if (root / "pyproject.toml").is_file() or (root / ".git").exists():
+        return root
+    return _user_data_root()
+
+
 def _writable_root() -> Path:
-    """Where the store lives. The executable's own folder when built."""
+    """Where the store lives: beside the executable when built, else beside the checkout."""
     if is_frozen():
         return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent.parent
+    return _source_or_user_root(Path(__file__).resolve().parent)
 
 
 def _read_only_root() -> Path:

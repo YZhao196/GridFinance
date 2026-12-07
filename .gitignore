@@ -8,5 +8,7 @@ __pycache__/
 dist/
 build/
 *.egg-info/
+*.pfx
+*.p12
 frontend/node_modules/
 .claude/

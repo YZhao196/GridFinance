@@ -6,4 +6,4 @@ assistant bridges all read the same model. ``BACKEND.md`` is the contract, ``FRO
 the screen's specification and ``CHANGELOG.md`` the release history.
 """
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"

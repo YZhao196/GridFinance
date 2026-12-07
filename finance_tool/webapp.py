@@ -937,9 +937,10 @@ class WebApp:
     def ai_models(self) -> dict:
         config = factory.resolve(self.store, self.secrets())
         models: list[str] = []
-        if config["provider"] == "ollama":
+        if config["provider"]:
             try:
-                models = factory.list_models("ollama", config["base_url"])
+                models = factory.list_models(config["provider"], config["base_url"],
+                                             api_key=config["api_key"])
             except LLMError as exc:
                 raise ApiError(503, str(exc)) from exc
         return {"provider": config["provider"], "model": config["model"], "models": models}

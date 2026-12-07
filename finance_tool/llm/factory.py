@@ -12,26 +12,32 @@ from finance_tool.llm.base import Provider
 from finance_tool.store.secrets import Secrets
 from finance_tool.store.store import Store
 
-PROVIDERS = ("anthropic", "openai", "deepseek", "openrouter", "ollama")
+PROVIDERS = ("anthropic", "openai", "deepseek", "openrouter", "custom", "ollama")
 KEY_FIELDS = {
     "anthropic": "llm_anthropic",
     "openai": "llm_openai",
     "deepseek": "llm_deepseek",
     "openrouter": "llm_openrouter",
+    "custom": "llm_custom",
 }
 DEFAULT_MODELS = {
     "anthropic": "claude-sonnet-5-5",
     "openai": "gpt-4o-mini",
     "deepseek": "deepseek-chat",
     "openrouter": "",
+    "custom": "",
     "ollama": "llama3.1",
 }
 BASE_URLS = {
+    "anthropic": "https://api.anthropic.com",
+    "openai": "https://api.openai.com/v1",
     "openrouter": "https://openrouter.ai/api/v1",
     "deepseek": "https://api.deepseek.com/v1",
     "ollama": "http://localhost:11434/v1",
 }
 LOCAL_PROVIDERS = {"ollama"}
+# Everything but Anthropic and Ollama speaks the OpenAI chat-completions shape.
+OPENAI_COMPATIBLE = {"openai", "deepseek", "openrouter", "custom"}
 
 
 def _normalise_base_url(provider: str, url: str | None) -> str:
@@ -58,13 +64,17 @@ def resolve(store: Store, secrets: Secrets) -> dict[str, Any]:
     api_key = getattr(secrets, KEY_FIELDS[provider], None) if provider in KEY_FIELDS else None
     base_url = _normalise_base_url(
         provider, settings.ai_base_url or BASE_URLS.get(provider, ""))
+    configured = bool(provider) and (provider in LOCAL_PROVIDERS or bool(api_key))
+    # A custom endpoint is only a provider once you point it somewhere.
+    if provider == "custom":
+        configured = bool(api_key) and bool(base_url)
     return {
         "provider": provider,
         "model": model,
         "effort": settings.ai_effort or "high",
         "api_key": api_key,
         "base_url": base_url,
-        "configured": bool(provider) and (provider in LOCAL_PROVIDERS or bool(api_key)),
+        "configured": configured,
     }
 
 
@@ -73,6 +83,8 @@ def build(config: dict[str, Any]) -> Provider | None:
     if provider not in PROVIDERS:
         return None
     if provider not in LOCAL_PROVIDERS and not config.get("api_key"):
+        return None
+    if provider == "custom" and not config.get("base_url"):
         return None
     if not config.get("model"):
         return None
@@ -103,13 +115,22 @@ def get_provider(store: Store, secrets: Secrets) -> Provider | None:
 
 
 def list_models(provider: str, base_url: str | None = None, *,
-                opener=None) -> list[str]:
-    """Models the provider reports. Only Ollama can be discovered locally."""
+                api_key: str | None = None, opener=None) -> list[str]:
+    """The model names a provider reports: discovered from its own catalogue, with the
+    user's key where the endpoint needs one."""
     name = (provider or "").strip().lower()
-    if name != "ollama":
-        return []
-    from finance_tool.llm.ollama import list_models as discover
-    return discover(base_url or BASE_URLS["ollama"], opener=opener)
+    if name == "ollama":
+        from finance_tool.llm.ollama import list_models as discover
+        legacy = (lambda url: opener(url, {})) if opener else None
+        return discover(base_url or BASE_URLS["ollama"], opener=legacy)
+    if name == "anthropic":
+        from finance_tool.llm.discovery import anthropic_models
+        return anthropic_models(api_key, base_url or BASE_URLS["anthropic"], opener=opener)
+    if name in OPENAI_COMPATIBLE:
+        from finance_tool.llm.discovery import openai_models
+        return openai_models(base_url or BASE_URLS.get(name, ""), api_key,
+                             opener=opener, label=name)
+    return []
 
 
 def provider_status(store: Store, secrets: Secrets) -> dict[str, Any]:
@@ -127,6 +148,8 @@ def _missing_reason(config: dict[str, Any]) -> str:
     provider = config["provider"]
     if not provider:
         return "Choose a provider and paste an API key in Settings."
+    if provider == "custom" and not config.get("base_url"):
+        return "Enter the OpenAI-compatible endpoint's base URL."
     if not config["model"]:
         return f"Choose a model for {provider}."
     if not config["configured"]:
@@ -147,6 +170,8 @@ def test_key(provider: str, model: str, api_key: str,
               "effort": "low"}
     if not model:
         return False, f"Choose a model for {provider}."
+    if provider == "custom" and not config["base_url"]:
+        return False, "Enter the OpenAI-compatible endpoint's base URL."
     client = build(config)
     if client is None:
         if provider in LOCAL_PROVIDERS and not api_key:

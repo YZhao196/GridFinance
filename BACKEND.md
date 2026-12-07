@@ -444,11 +444,12 @@ diff or hand to someone. It is what `atomic_write_json` is still for.
 
 ### 4.8 Secrets
 
-`data/secrets.json`, mode `0600` best-effort, holds six keys:
+`data/secrets.json`, mode `0600` best-effort, holds these keys:
 
 ```
 llm_anthropic   llm_openai   llm_deepseek
-llm_openrouter  feed_redbark   app_pin_hash
+llm_openrouter  llm_custom   feed_redbark
+app_pin_hash
 ```
 
 **Values are encrypted with Windows DPAPI** (`CryptProtectData`/`CryptUnprotectData` through
@@ -1479,12 +1480,15 @@ classification results, and two implementations:
 
 - **Anthropic**, with extended thinking (a budget, and a fallback when the model rejects
   it) and verbatim raw content blocks.
-- **OpenAI-compatible**, covering OpenAI, DeepSeek, OpenRouter and a local Ollama endpoint;
-  reasoning content is captured where the provider exposes it. Ollama needs no key, accepts
-  a host with or without `/v1` (normalised), and exposes its installed models through
-  `factory.list_models` (`/api/tags`). Classification omits `response_format` for Ollama
-  because not every model accepts it; the tolerant JSON parser handles the reply. A model
-  without tool support raises a message naming the model rather than a raw 400.
+- **OpenAI-compatible**, covering OpenAI, DeepSeek, OpenRouter, any custom BYOK endpoint
+  (`custom`, with its own base URL and key) and a local Ollama endpoint; reasoning content
+  is captured where the provider exposes it. Ollama needs no key and accepts a host with or
+  without `/v1` (normalised). `factory.list_models` discovers each provider's catalogue:
+  Ollama through `/api/tags`, Anthropic through `/v1/models`, and the OpenAI-compatible
+  providers through `{base}/models` with the saved key. Classification omits
+  `response_format` for Ollama because not every model accepts it; the tolerant JSON parser
+  handles the reply. A model without tool support raises a message naming the model rather
+  than a raw 400.
 
 The vendor SDKs are imported lazily inside the provider, so the core stays dependency-free.
 `factory.resolve/build/get_provider/provider_status/test_key` turn `Settings` + `Secrets`
@@ -1582,7 +1586,7 @@ main(argv=None) -> int
 | `GET /health` | Liveness, no PIN. |
 | `GET /context` | The finance context text. |
 | `GET /hooks` | Every hook id and the account-scoped set. |
-| `GET /models` | Provider, model, configured state, and Ollama's installed models. |
+| `GET /models` | Provider, model, configured state, and the model names that provider reports. |
 | `GET /tiles/{hook}?lens=&anchor=&account=&include_transfers=` | One tile's `WidgetData`. |
 | `POST /query` `{"sql", "limit"}` | A read-only SELECT through `query.run_query`. |
 | `POST /ask` `{"message", "context"}` | Resolves the configured provider and calls `assistant.chat.send(..., save=True)`, returning the reply and tools used. |
