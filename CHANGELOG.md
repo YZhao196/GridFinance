@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.1 — 2026-12-07
+
+- **Licence file.** The proprietary "all rights reserved" terms now ship as `LICENSE`
+  (also inside the wheel) instead of only in the README.
+- **Python 3.11 and 3.12.** The suite passes on 3.11, 3.12 and 3.13; `requires-python`
+  is now `>=3.11` and CI runs the matrix.
+- **Screenshots.** The README shows the dashboard, the add-widget gallery and the
+  spreadsheet view.
+- **Packaging.** Distribution metadata is complete (readme, author, licence, source URL,
+  classifiers); the built wheel and sdist pass `twine check`.
+
 ## 0.3.0 — 2026-12-04
 
 The first release with a frontend.
@@ -18,5 +29,7 @@ The first release with a frontend.
 - **Spreadsheets** with filters, editing, undo and XLSX export.
 - **Motion.** anime.js drives count-ups, chart/grid reveals, tile entrances and removals,
   and toasts; mockup timings are preserved and reduced-motion is honoured.
-- **Packaging and safety.** The wheel ships the built frontend; the server refuses any
-  non-loopback bind; existing twelve-column layouts migrate once to dot units.
+- **Packaging and safety.** The wheel ships the built frontend and the licence; the server
+  refuses any non-loopback bind; existing twelve-column layouts migrate once to dot units.
+- **Python 3.11–3.13.** The suite passes on all three (CI matrix); Windows remains the
+  supported platform for encrypted secrets.

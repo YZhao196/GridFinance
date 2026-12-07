@@ -6,39 +6,57 @@ on:
   pull_request:
 
 jobs:
-  test:
+  backend:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
       - name: Install the package
         run: python -m pip install -e ".[dev]"
       - name: Backend tests
         run: python -m pytest
+
+  frontend:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - name: Frontend install
+      - name: Install
         working-directory: frontend
         run: npm ci
-      - name: Frontend tests
+      - name: Tests
         working-directory: frontend
         run: npm test
-      - name: Frontend build
+      - name: Build
         working-directory: frontend
         run: npm run build
       - name: The built frontend is committed
         run: git diff --exit-code -- finance_tool/static
+
+  package:
+    runs-on: windows-latest
+    needs: [backend, frontend]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
       - name: Build the wheel
         run: python -m pip wheel . --no-deps -w dist
       - name: The wheel ships a runnable app
         shell: pwsh
         run: |
           $wheel = (Get-ChildItem dist/*.whl | Select-Object -First 1).FullName
-          python -c "import sys,zipfile; names=zipfile.ZipFile(sys.argv[1]).namelist(); assert 'finance_tool/static/index.html' in names; assert any(n.startswith('finance_tool/static/assets/gridfinance-') for n in names); print('wheel ok')" $wheel
+          python -c "import sys,zipfile; names=zipfile.ZipFile(sys.argv[1]).namelist(); assert 'finance_tool/static/index.html' in names; assert any(n.startswith('finance_tool/static/assets/gridfinance-') for n in names); assert any(n.endswith('/LICENSE') for n in names); print('wheel ok')" $wheel
           python -m pip install --quiet $wheel
           gridfinance --help

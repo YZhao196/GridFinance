@@ -3,7 +3,7 @@
 [![CI](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml/badge.svg)](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml)
 
 A local-first personal budgeting app: a recurring plan, a reconciled ledger, and the
-dashboard that reads them. **Version 0.3.0 (beta); Windows.**
+dashboard that reads them. **Version 0.3.1 (beta); Windows.**
 
 **Run it:** `python -m finance_tool.webapp` opens the app in your browser (loopback only,
 no Node needed). Add `--demo` for a throwaway copy of the demo data. The frontend is
@@ -19,9 +19,17 @@ running backend.
 - `ASSISTANT_API.md` — connecting an external personal assistant over MCP or HTTP.
 - `design-doc.md` — the product specification both derive from.
 
+## Screenshots
+
+![The dashboard: P&L, due soon, spent, ledgers, goals and the bills calendar](docs/screenshots/dashboard.jpg)
+
+| Add a widget | Spreadsheets |
+|---|---|
+| ![The add-widget gallery with live tile previews](docs/screenshots/add-widget.jpg) | ![The spreadsheet view with filters and Excel export](docs/screenshots/spreadsheets.jpg) |
+
 ## Requirements
 
-- **Python 3.13 or newer.**
+- **Python 3.11 or newer** (3.11, 3.12 and 3.13 are tested).
 - **Windows** for credential encryption (DPAPI). On another platform, secrets are stored
   with a `plain:` prefix for development and are not protected.
 - The core has **no third-party dependencies**. Optional extras add PDF parsing, the LLM
