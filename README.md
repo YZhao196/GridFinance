@@ -7,8 +7,9 @@ dashboard that reads them. **Version 0.3.2 (beta); Windows.**
 
 **Run it:** the packaged Windows app opens a native WebView2 window — GridFinance is a
 desktop program, not a website. `scripts/desktop.py` starts the loopback API and embeds the
-built frontend in that window; closing it stops the server. Add `--demo` for a throwaway
-copy of the demo data.
+built frontend in that window; closing it stops the server. The window is frameless: the
+topbar carries minimise, maximise and close, drags the window, and the edges resize it.
+Add `--demo` for a throwaway copy of the demo data.
 
 For development only, `python -m finance_tool.webapp` serves the same app at a loopback URL
 and opens your browser. The frontend is Preact + TypeScript in `frontend/`;

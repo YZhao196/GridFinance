@@ -6,6 +6,9 @@
   system: a rail, topbar, compact view head, tabular figures and the tile canvas. The
   packaged app runs it in a native WebView2 window rather than opening the default
   browser. The old frontend is preserved in `Frontend v1/`.
+- **Frameless window.** The desktop window has no system titlebar. Minimise, maximise and
+  close sit in the topbar, which also drags the window; the edges resize it, and maximise
+  stops at the taskbar rather than covering it.
 - **Security hardening.** The web API requires a per-launch token in the URL fragment; the
   PIN is 8–32 digits, salted with PBKDF2, rate-limited and refused when undecryptable; the
   assistant starts read-only with ask-first on; disabled tools are rejected inside

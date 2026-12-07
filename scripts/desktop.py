@@ -3,6 +3,11 @@
 The UI is served by the loopback API and rendered in a native WebView2 window, not the
 default browser. The window is the application: closing it stops the server and the
 process. ``--no-browser`` runs the server alone for headless use and automation.
+
+The window is frameless: the page draws its own titlebar, and the buttons there call
+:class:`_DesktopApi`. A frameless window loses the parts the system frame used to
+provide, so the Win32 messages below put back edge resizing, taskbar-aware maximising
+and a draggable titlebar.
 """
 
 from __future__ import annotations
@@ -12,8 +17,240 @@ import ctypes
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from pathlib import Path
+
+TITLE = "GridFinance"
+
+_IS_WINDOWS = sys.platform == "win32"
+_WM_NCCALCSIZE = 0x0083
+_WM_GETMINMAXINFO = 0x0024
+_WM_NCHITTEST = 0x0084
+_WM_NCLBUTTONDOWN = 0x00A1
+_WM_CLOSE = 0x0010
+_GWL_STYLE = -16
+_GWLP_WNDPROC = -4
+_WS_THICKFRAME = 0x00040000
+_WS_VISIBLE = 0x10000000
+_SWP_NOSIZE = 0x0001
+_SWP_NOMOVE = 0x0002
+_SWP_NOZORDER = 0x0004
+_SWP_NOACTIVATE = 0x0010
+_SWP_FRAMECHANGED = 0x0020
+_HT = {"left": 10, "right": 11, "top": 12, "topleft": 13, "topright": 14,
+       "bottom": 15, "bottomleft": 16, "bottomright": 17}
+
+if _IS_WINDOWS:
+    from ctypes import wintypes
+
+    _user32 = ctypes.windll.user32
+    _user32.FindWindowW.restype = wintypes.HWND
+    _user32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    _user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    _user32.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
+    _user32.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    _user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                     ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_uint]
+    _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _user32.SendMessageW.restype = ctypes.c_ssize_t
+    _user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                     wintypes.LPARAM]
+    _user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM,
+                                     wintypes.LPARAM]
+    _user32.CallWindowProcW.restype = ctypes.c_ssize_t
+    _user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT,
+                                        wintypes.WPARAM, wintypes.LPARAM]
+    _user32.MonitorFromWindow.restype = wintypes.HANDLE
+    _user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+    _user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    _user32.GetDpiForWindow.restype = ctypes.c_uint
+    _user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+    _user32.IsZoomed.restype = wintypes.BOOL
+    _user32.IsZoomed.argtypes = [wintypes.HWND]
+    _user32.IsWindowVisible.restype = wintypes.BOOL
+    _user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    _user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+
+    class _MINMAXINFO(ctypes.Structure):
+        _fields_ = [("ptReserved", wintypes.POINT), ("ptMaxSize", wintypes.POINT),
+                    ("ptMaxPosition", wintypes.POINT), ("ptMinTrackSize", wintypes.POINT),
+                    ("ptMaxTrackSize", wintypes.POINT)]
+
+    class _MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                    ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    _WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT,
+                                  wintypes.WPARAM, wintypes.LPARAM)
+    _old_proc = 0
+    _our_proc = None      # keeps the callback alive for the life of the process
+
+
+def _is_maximized(hwnd) -> bool:
+    return _IS_WINDOWS and hwnd is not None and bool(_user32.IsZoomed(hwnd))
+
+
+def _start_move(hwnd, hit: int) -> None:
+    """Hand the mouse over to the system's own resize loop."""
+    _user32.ReleaseCapture()
+    _user32.SendMessageW(hwnd, _WM_NCLBUTTONDOWN, hit, 0)
+
+
+def _fill_minmax(hwnd, lparam) -> None:
+    """Maximise to the work area — a frameless window otherwise covers the taskbar."""
+    info = ctypes.cast(lparam, ctypes.POINTER(_MINMAXINFO)).contents
+    monitor = _user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+    screen = _MONITORINFO()
+    screen.cbSize = ctypes.sizeof(_MONITORINFO)
+    if _user32.GetMonitorInfoW(monitor, ctypes.byref(screen)):
+        work, whole = screen.rcWork, screen.rcMonitor
+        info.ptMaxPosition.x = work.left - whole.left
+        info.ptMaxPosition.y = work.top - whole.top
+        info.ptMaxSize.x = work.right - work.left
+        info.ptMaxSize.y = work.bottom - work.top
+    scale = (_user32.GetDpiForWindow(hwnd) or 96) / 96
+    info.ptMinTrackSize.x = round(1024 * scale)
+    info.ptMinTrackSize.y = round(640 * scale)
+
+
+def _hit_test(hwnd, lparam) -> int | None:
+    rect = wintypes.RECT()
+    _user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    x = ctypes.c_short(lparam & 0xFFFF).value
+    y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+    scale = (_user32.GetDpiForWindow(hwnd) or 96) / 96
+    edge = max(4, round(6 * scale))
+    left, right = x < rect.left + edge, x >= rect.right - edge
+    top, bottom = y < rect.top + edge, y >= rect.bottom - edge
+    if top and left:
+        return 13
+    if top and right:
+        return 14
+    if bottom and left:
+        return 16
+    if bottom and right:
+        return 17
+    if left:
+        return 10
+    if right:
+        return 11
+    if top:
+        return 12
+    if bottom:
+        return 15
+    return None
+
+
+def _window_proc(hwnd, msg, wparam, lparam):
+    if msg == _WM_NCCALCSIZE:
+        # The client area is the whole window, so the sizing frame never shows.
+        # wParam FALSE carries a plain RECT; TRUE carries NCCALCSIZE_PARAMS, whose
+        # first rectangle is the proposed client rect.
+        if not wparam:
+            rect = ctypes.cast(lparam, ctypes.POINTER(wintypes.RECT)).contents
+            _user32.GetWindowRect(hwnd, ctypes.byref(rect))
+        return 0
+    if msg == _WM_GETMINMAXINFO:
+        _fill_minmax(hwnd, lparam)
+        return 0
+    if msg == _WM_NCHITTEST:
+        hit = _hit_test(hwnd, lparam)
+        if hit is not None:
+            return hit
+    return _user32.CallWindowProcW(_old_proc, hwnd, msg, wparam, lparam)
+
+
+def _install_native_chrome(api: "_DesktopApi") -> None:
+    """Give the frameless window the frame's resize edges and a work-area maximise."""
+    if not _IS_WINDOWS:
+        return
+    hwnd = 0
+    for _ in range(100):               # wait until the form has actually been shown
+        hwnd = _user32.FindWindowW(None, TITLE)
+        if hwnd and _user32.IsWindowVisible(hwnd):
+            break
+        time.sleep(0.05)
+    if not hwnd:
+        return
+    api.hwnd = hwnd
+    global _old_proc, _our_proc
+    _our_proc = _WNDPROC(_window_proc)
+    _old_proc = _user32.SetWindowLongPtrW(
+        hwnd, _GWLP_WNDPROC, ctypes.cast(_our_proc, ctypes.c_void_p).value)
+    if not _old_proc:
+        _our_proc = None
+        api.hwnd = None
+        return
+    style = _user32.GetWindowLongPtrW(hwnd, _GWL_STYLE)
+    # Never write WS_VISIBLE back: the form may be shown between these two calls.
+    _user32.SetWindowLongPtrW(hwnd, _GWL_STYLE,
+                              (style | _WS_THICKFRAME) & ~_WS_VISIBLE)
+    _user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0,
+                         _SWP_FRAMECHANGED | _SWP_NOMOVE | _SWP_NOSIZE
+                         | _SWP_NOZORDER | _SWP_NOACTIVATE)
+    _user32.ShowWindow(hwnd, 5)        # SW_SHOW, in case the race lost anyway
+
+
+class _DesktopApi:
+    """The JS bridge behind the custom minimise, maximise and close buttons."""
+
+    def __init__(self) -> None:
+        self.hwnd = None
+
+    @staticmethod
+    def _window():
+        try:
+            import webview
+
+            return webview.windows[0] if webview.windows else None
+        except Exception:
+            return None
+
+    def state(self) -> dict:
+        return {"available": True, "maximized": _is_maximized(self.hwnd),
+                "resizable": bool(self.hwnd)}
+
+    def minimize(self) -> None:
+        if self.hwnd:
+            _user32.ShowWindow(self.hwnd, 6)  # SW_MINIMIZE
+        elif (window := self._window()) is not None:
+            window.minimize()
+
+    def toggle_maximize(self) -> bool:
+        if self.hwnd:
+            _user32.ShowWindow(self.hwnd, 9 if _is_maximized(self.hwnd) else 3)
+            return _is_maximized(self.hwnd)
+        window = self._window()
+        if window is None:
+            return False
+        window.maximize()
+        return True
+
+    def close(self) -> None:
+        if self.hwnd:
+            _user32.PostMessageW(self.hwnd, _WM_CLOSE, 0, 0)
+        elif (window := self._window()) is not None:
+            window.destroy()
+
+    def position(self) -> dict:
+        if not self.hwnd:
+            return {"x": 0, "y": 0}
+        rect = wintypes.RECT()
+        _user32.GetWindowRect(self.hwnd, ctypes.byref(rect))
+        return {"x": rect.left, "y": rect.top}
+
+    def move_to(self, x, y) -> None:
+        if self.hwnd:
+            _user32.SetWindowPos(self.hwnd, 0, int(x), int(y), 0, 0,
+                                 _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE)
+
+    def begin_resize(self, edge: str) -> None:
+        hit = _HT.get(str(edge).strip().lower())
+        if self.hwnd and hit:
+            _start_move(self.hwnd, hit)
 
 
 def _log():
@@ -52,8 +289,9 @@ def _window(server, url: str) -> None:
     """Run the UI in a native WebView2 window; return when the user closes it."""
     import webview
 
+    api = _DesktopApi()
     webview.create_window(
-        "GridFinance",
+        TITLE,
         url,
         width=1440,
         height=900,
@@ -61,8 +299,11 @@ def _window(server, url: str) -> None:
         background_color="#0b0b0b",
         text_select=True,
         confirm_close=False,
+        frameless=True,
+        easy_drag=False,
+        js_api=api,
     )
-    webview.start()
+    webview.start(_install_native_chrome, (api,))
 
 
 def _message(text: str) -> None:

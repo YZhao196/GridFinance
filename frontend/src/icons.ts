@@ -12,10 +12,13 @@ import dashboard from "./icons/dashboard.svg";
 import download from "./icons/download.svg";
 import draggable from "./icons/draggable.svg";
 import help from "./icons/help.svg";
+import maximize from "./icons/maximize.svg?no-inline";
+import minimize from "./icons/minimize.svg?no-inline";
 import bell from "./icons/notification.svg";
 import more from "./icons/overflow-menu--horizontal.svg";
 import receipt from "./icons/receipt.svg";
 import renew from "./icons/renew.svg";
+import restore from "./icons/restore.svg?no-inline";
 import search from "./icons/search.svg";
 import send from "./icons/send.svg";
 import settings from "./icons/settings.svg";
@@ -23,7 +26,7 @@ import table from "./icons/table--split.svg";
 import tiles from "./icons/tiles.svg?no-inline";
 import time from "./icons/time.svg";
 
-export const ICONS = { add, analytics, line, chat, check, down, left, right, up, close, dashboard, download, draggable, help, bell, more, receipt, renew, search, send, settings, table, tiles, time } as const;
+export const ICONS = { add, analytics, line, chat, check, down, left, right, up, close, dashboard, download, draggable, help, bell, maximize, minimize, more, receipt, renew, restore, search, send, settings, table, tiles, time } as const;
 export type IconName = keyof typeof ICONS;
 
 /** The rail icon for a canvas is chosen from its name by keyword (§2.1). */

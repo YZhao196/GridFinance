@@ -3,6 +3,7 @@ import { api } from "./api";
 import { AddWidget, Canvas } from "./Canvas";
 import { Banner, Button, ConfirmHost, PopoutHost, ToastHost } from "./components/ui";
 import { TipHost } from "./components/charts";
+import { desktop, initDesktop, maximized, resizable } from "./desktop";
 import { Notifications, PageHead, Palette, Rail, Teach, Topbar, paletteOpen, railCollapsed, renaming } from "./Shell";
 import {
   activeId, boot, closePop, editing, fatal, init, loading, loadTiles, openAssistant, openPop, page, popouts, redoLayout, refresh, selections, setSelection, toast, errorText, undoLayout,
@@ -79,8 +80,25 @@ function useInboxPoll() {
   }, [minutes, !!boot.value]);
 }
 
+/** Edge grips, because a frameless window has no system resize border of its own. */
+const EDGES = ["top", "right", "bottom", "left", "topleft", "topright", "bottomleft", "bottomright"] as const;
+
+function WindowEdges() {
+  const api = desktop.value;
+  if (!api || !resizable.value || maximized.value) return null;
+  return (
+    <div class="win-resize-layer" aria-hidden="true">
+      {EDGES.map((edge) => (
+        <div key={edge} class={`win-resize ${edge}`}
+          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); api.begin_resize(edge); }} />
+      ))}
+    </div>
+  );
+}
+
 export function App() {
   useEffect(() => { init(); }, []);
+  useEffect(() => initDesktop(), []);
   useKeyboard();
   useDrop();
   useInboxPoll();
@@ -112,6 +130,7 @@ export function App() {
       <ConfirmHost />
       <ToastHost />
       <TipHost />
+      <WindowEdges />
     </div>
   );
 }

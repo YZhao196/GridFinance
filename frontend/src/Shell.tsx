@@ -2,6 +2,7 @@ import { signal } from "@preact/signals";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "./api";
 import { Button, Icon, IconButton, Menu, Popout, PopBody, ask, Empty } from "./components/ui";
+import { desktop, maximized } from "./desktop";
 import { iconForName, type IconName } from "./icons";
 import { matchIndexes, shortDate } from "./format";
 import {
@@ -89,10 +90,41 @@ export function Rail() {
 
 // ---- the topbar -------------------------------------------------------------------------------------
 
+const onChrome = (target: EventTarget | null) =>
+  target instanceof Element && !!target.closest("button, a, input, textarea, select, [role='button'], [data-no-drag]");
+
 export function Topbar() {
   const c = active.value;
+  const api = desktop.value;
+  const drag = (e: MouseEvent) => {
+    if (!api || onChrome(e.target)) return;
+    e.preventDefault();
+    const sx = e.screenX, sy = e.screenY;
+    let anchor: { x: number; y: number } | null = null;
+    let origin = { x: 0, y: 0 };
+    let busy = false;
+    const move = async (ev: MouseEvent) => {
+      if (busy) return;
+      if (!anchor) {
+        // A click that never moves must not restore a maximised window: only a
+        // deliberate drag does, so double-click-to-restore still works.
+        if (Math.abs(ev.screenX - sx) < 3 && Math.abs(ev.screenY - sy) < 3) return;
+        busy = true;
+        if (maximized.value) maximized.value = await api.toggle_maximize();
+        origin = await api.position();
+        anchor = { x: sx, y: sy };
+        busy = false;
+      }
+      api.move_to(origin.x + ev.screenX - anchor.x, origin.y + ev.screenY - anchor.y);
+    };
+    const stop = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", stop); };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", stop);
+  };
+  const enlarge = async () => { if (api) maximized.value = await api.toggle_maximize(); };
   return (
-    <header class="topbar">
+    <header class={`topbar${api ? " has-window-controls" : ""}`} onMouseDown={drag}
+      onDblClick={(e) => { if (!onChrome(e.target)) enlarge(); }}>
       <div class="crumbs">
         <span>GridFinance</span><i>/</i>
         <b>{page.value === "canvas" ? c?.name ?? "Dashboard" : pageLabel(page.value)}</b>
@@ -103,7 +135,27 @@ export function Topbar() {
       </button>
       <IconButton icon="chat" label="Assistant (Ctrl+Shift+C)" onClick={() => openAssistant()} />
       <Bell />
+      {api && <WindowControls />}
     </header>
+  );
+}
+
+/** The custom titlebar buttons: frameless windows have no system ones. */
+function WindowControls() {
+  const api = desktop.value!;
+  return (
+    <div class="win-controls" data-no-drag>
+      <button class="win-btn" aria-label="Minimise" title="Minimise" onClick={() => api.minimize()}>
+        <Icon name="minimize" size={12} />
+      </button>
+      <button class="win-btn" aria-label={maximized.value ? "Restore" : "Maximise"} title={maximized.value ? "Restore" : "Maximise"}
+        onClick={async () => { maximized.value = await api.toggle_maximize(); }}>
+        <Icon name={maximized.value ? "restore" : "maximize"} size={12} />
+      </button>
+      <button class="win-btn win-close" aria-label="Close" title="Close" onClick={() => api.close()}>
+        <Icon name="close" size={12} />
+      </button>
+    </div>
   );
 }
 
