@@ -135,9 +135,11 @@ export interface Settings {
   feed_include_pending: boolean;
   inbox_poll_minutes: number;
   feed_poll_minutes: number;
-  feed_webhook_enabled: boolean;
-  feed_webhook_url: string;
-  feed_webhook_last: string;
+  sheets_enabled: boolean;
+  sheets_url: string;
+  feed_last_sync: string;
+  update_checks: boolean;
+  update_dismissed: string;
   onboarded: boolean;
 }
 export interface Bootstrap {

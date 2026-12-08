@@ -249,11 +249,10 @@ sql, value_column, label_column, x_column, y_column, unit, created_at, updated_a
 **`Settings`** — preferences: `currency, lens, anchor, canvases, canvas_active,
 enable_bank_sync, animate`, plus `ai_provider, ai_model, ai_effort, ai_base_url, ai_writes,
 review_threshold, feed_provider, feed_include_pending,
-inbox_poll_minutes, feed_poll_minutes, feed_webhook_enabled, feed_webhook_url,
-feed_webhook_last, onboarded`. `ai_writes` gates every assistant tool that mutates the
-store; credentials never live here (see §4.8). `feed_webhook_url` is the public address
-registered with Redbark; `patch_settings` refuses anything that does not start with
-`https://`.
+inbox_poll_minutes, feed_poll_minutes, sheets_enabled, sheets_url, feed_last_sync,
+update_checks, update_dismissed, onboarded`. `ai_writes` gates every assistant tool that
+mutates the store; credentials never live here (see §4.8). `sheets_hash` is an internal
+hash of the last CSV, saved with the store but not exposed through `SETTING_FIELDS`.
 
 **`StoreDocument`** — `schema_version` plus fourteen lists: `items, accounts, transactions,
 rules, goals, tracker, people, snapshots, reviews, imports, messages, notes, audit,
@@ -452,7 +451,7 @@ diff or hand to someone. It is what `atomic_write_json` is still for.
 ```
 llm_anthropic   llm_openai   llm_deepseek
 llm_openrouter  llm_custom   feed_redbark
-feed_webhook_secret   app_pin_hash
+app_pin_hash
 ```
 
 **Values are encrypted with Windows DPAPI** (`CryptProtectData`/`CryptUnprotectData` through
@@ -1018,42 +1017,67 @@ an expired credential all surface as "reconnect required". `describe()` on a fai
 a failed sync and an empty sync produce different results — a failed sync that looks like
 "no new transactions" is the failure mode that makes a user stop trusting the app.
 
-### 5.13 `webhooks` — Redbark's signed push
+### 5.13 `sheets` — a link-shared Google Sheet as a feed
 
 ```python
-verify_signature(secret, timestamp, signature, body, *, now=None) -> bool
-fetch_from_payload(payload, *, include_pending) -> tuple[FetchResult, str]
-apply_event(store, payload, *, today, include_pending, now=None) -> dict
-minor_units(currency) -> int
+export_url(raw) -> str
+parse_csv(text) -> tuple[list[SheetRow], int]
+build_fetch(store, rows, *, include_pending) -> FetchResult
+run_sheet_sync(store, *, url, today, include_pending, etag="", transport=None,
+               imported_at=None) -> SheetOutcome
 ```
 
-Redbark can push `transactions.synced` events instead of waiting for the poll.
-`POST /webhooks/redbark` on the app server accepts them **without the launch token**,
-because the HMAC is the credential: `X-Redbark-Signature` is `sha256=` + HMAC-SHA256 of
-`<X-Redbark-Timestamp>.<raw body>` under `Secrets.feed_webhook_secret`, and a timestamp
-more than five minutes from the clock is rejected. The endpoint answers 503 when
-`Settings.feed_webhook_enabled` is off or no secret is stored, 401 for a bad signature,
-400 for a body that is not JSON or does not name an event, and 200 otherwise.
+Redbark's Saver plan writes to a Google Sheet but has no API. The sheet is read as CSV
+from `docs.google.com`; the link must be shared as "anyone with the link (Viewer)", which
+means the link itself is the credential. The UI and docs warn about that exposure.
 
-- **It is the same pipeline as the poll.** The payload becomes a `FetchResult` and goes
-  through `apply_fetch`, so currency policy, account adoption, dedupe and categorisation
-  are shared. The provider stays `redbark`, so `account_public_id` correlates with API v2
-  accounts and the two paths do not create two copies of one account.
-- **Amounts are minors.** Redbark sends integers in the currency's smallest unit; the
-  module converts with 0, 2 or 3 decimal places. `local_date` is preferred over the full
-  timestamps.
-- **Chunks are independent.** A large sync is several POSTs; each is applied as an upsert,
-  so a redelivery imports nothing new. Unknown event types return 200 and are ignored, so
-  a future type does not look like a failure and get retried or auto-disabled.
-- **No balance is not a warning here.** A delivery carries transactions and no balances,
-  so `apply_fetch(warn_missing_balance=False)` avoids repeating a warning on every chunk.
-- **Loopback means a tunnel, and the address must be HTTPS.** Redbark only delivers to a
-  public HTTPS URL and rejects plain HTTP, IP literals and private hosts, so the endpoint
-  must be exposed with a tunnel the user controls. `Settings.feed_webhook_url` holds that
-  public address for the UI and the API refuses to store one that is not `https://`. The
-  tunnel terminates TLS; the signature proves origin, not confidentiality.
-- **Read-only stores refuse.** Another window holding the store makes the endpoint answer
-  503 rather than write into a store this window does not own.
+- **Only Google.** `export_url` accepts `https://docs.google.com/spreadsheets/d/<id>…`
+  and keeps the tab's `gid`; other schemes and hosts are refused. The opener follows a
+  redirect only to `docs.google.com` or `*.googleusercontent.com`, and responses are
+  capped at 8 MB.
+- **Change detection.** Google's export endpoint sends no ETag and `Cache-Control:
+  no-store`, so each refresh fetches the CSV and hashes it. A hash equal to
+  `Settings.sheets_hash` returns an ok, unchanged `SheetOutcome` without parsing or
+  importing. Even a forced re-import cannot duplicate rows: identity is the transaction
+  id, with the shared importer's fingerprint as the fallback.
+- **Same pipeline.** Rows become a `FetchResult` and go through `apply_fetch`, so currency
+  policy, account adoption and dedupe are shared. Accounts are matched to local ones by
+  name, reusing a Redbark API account's `acct_…` id when there is one; otherwise the row
+  gets a sheet-scoped id and the import pipeline adopts or creates the account.
+- **Columns.** Redbark's **Transactions only** layout provides Transaction ID, Date,
+  Description, Amount, Currency, Direction, Category, Merchant, Account and Status. A
+  hand-made sheet needs at least Date, Amount and Account; header names are matched
+  case-insensitively with common synonyms.
+- **Amounts are major units**, as a spreadsheet shows them; a debit direction makes an
+  unsigned amount negative. Rows with no readable date or amount are counted and warned
+  about, not dropped silently.
+- **Polling lives in the app window.** `/api/sync` refreshes every enabled feed and updates
+  `feed_last_sync`; the frontend calls it on the `feed_poll_minutes` interval and shortly
+  after launch. Closing the app stops polling.
+
+### 5.14 `update_check` — the latest GitHub release
+
+```python
+check(current, *, transport=None) -> UpdateInfo
+version(text) -> tuple[int, ...]
+is_newer(latest, current) -> bool
+```
+
+`GET /api/update` asks `api.github.com/repos/YZhao196/GridFinance/releases/latest` and
+compares the tag with `finance_tool.__version__`. **A published Release is the only thing
+that counts as an update** — a push to main is not an installable build.
+
+- **Nothing is downloaded or run.** `UpdateInfo` carries the release page and installer
+  asset URLs; the app opens the release page in the browser. The desktop bridge's
+  `open_url` refuses anything outside `https://github.com/YZhao196/GridFinance/releases/`.
+- **Only our own URLs.** A release payload whose `html_url` or asset URL is off-repository
+  contributes nothing, even though GitHub supplied it.
+- **Failures are a reason, not an exception.** No releases yet (404) is "no update"; a rate
+  limit, network failure or malformed payload is returned in `reason` and leaves the app
+  running. The frontend checks shortly after launch and hourly while open; the
+  `update_checks` setting turns that off, and Settings → About can check on demand.
+- **No personal data is sent.** The request has a GridFinance user agent and no account,
+  ledger or machine identifier; GitHub sees the usual connection metadata.
 
 ---
 

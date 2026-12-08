@@ -4,6 +4,7 @@ import { api } from "../api";
 import { Banner, Busy, Button, Chip, CommitInput, Field, ModeSeg, Popout, Select, Toggle, ask } from "../components/ui";
 import { longDate, money, when } from "../format";
 import { boot, errorText, openPop, refresh, run, settingsSection, toast } from "../state";
+import { checkForUpdate, checking, openUpdate, update, updateError } from "../updates";
 
 const SECTIONS = ["General", "Accounts", "Feeds", "Assistant", "Categorisation", "Data", "Integrations", "Security", "About"] as const;
 const patch = (body: Record<string, any>, msg = "Saved") => run(() => api.patch("/api/settings", body), msg);
@@ -115,6 +116,13 @@ function Feeds() {
   const s = boot.value!.settings;
   const [res, setRes] = useState<{ ok: boolean; text: string; reconnect: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const on = s.enable_bank_sync || s.sheets_enabled;
+  const sync = async () => {
+    setBusy(true);
+    try { setRes(await api.post("/api/sync")); await refresh(); }
+    catch (e) { setRes({ ok: false, text: errorText(e), reconnect: false }); }
+    finally { setBusy(false); }
+  };
   return (
     <>
       <h3>Feeds</h3>
@@ -122,23 +130,22 @@ function Feeds() {
       <Toggle label="Enable bank sync" checked={s.enable_bank_sync} onChange={(v) => patch({ enable_bank_sync: v, feed_provider: v ? "redbark" : s.feed_provider })} />
       <Secret name="feed_redbark" label="Redbark API key" />
       <Toggle label="Include pending transactions" checked={s.feed_include_pending} onChange={(v) => patch({ feed_include_pending: v })} />
-      <Field label="Poll every (minutes)"><CommitInput type="number" value={String(s.feed_poll_minutes)} onCommit={(v) => patch({ feed_poll_minutes: Number(v) || 60 })} /></Field>
-      <div class="row"><Button disabled={busy || !s.enable_bank_sync} reason="Turn on bank sync first" onClick={async () => { setBusy(true); try { setRes(await api.post("/api/sync")); await refresh(); } catch (e) { setRes({ ok: false, text: errorText(e), reconnect: false }); } finally { setBusy(false); } }}>{busy ? <Busy>Syncing</Busy> : "Sync now"}</Button></div>
-      {res && (res.reconnect ? <Banner kind="err">Reconnect required. {res.text}</Banner> : <Banner kind={res.ok ? "ok" : "err"}>{res.text}</Banner>)}
 
-      <div style={{ borderTop: "1px solid var(--border-tile)", paddingTop: 16 }}><h3>Redbark webhook</h3></div>
-      <div class="sec">Redbark can also push signed transaction events. It delivers only to a public HTTPS address, so run an HTTPS tunnel (for example cloudflared) that forwards to <span class="mono">/webhooks/redbark</span> on this machine, then enter that tunnel's URL here. The signing secret is shown once by Redbark.</div>
-      <Toggle label="Accept Redbark webhooks" checked={s.feed_webhook_enabled} onChange={(v) => patch({ feed_webhook_enabled: v })} />
-      <Secret name="feed_webhook_secret" label="Webhook signing secret" />
-      <Field label="Public webhook URL" help="Must start with https:// — Redbark refuses plain HTTP, IP addresses and private hosts. Register the same URL with Redbark.">
-        <div class="row">
-          <CommitInput class="grow mono" value={s.feed_webhook_url} placeholder="https://example.trycloudflare.com/webhooks/redbark"
-            onCommit={(v) => patch({ feed_webhook_url: v.trim() })} />
-          <Button small disabled={!s.feed_webhook_url} onClick={() => copy(s.feed_webhook_url)}>Copy</Button>
-        </div>
+      <div style={{ borderTop: "1px solid var(--border-tile)", paddingTop: 16 }}><h3>Google Sheets</h3></div>
+      <div class="sec">Redbark's Saver plan can write transactions to a Google Sheet instead of the API. In Redbark add a Google Sheets destination with the <b>Transactions only</b> layout, share the sheet as <b>Anyone with the link (Viewer)</b>, then paste the link here. The app refreshes it while it is open.</div>
+      <Banner kind="warn">A link-shared sheet can be read by anyone who has the link. Use a dedicated transactions-only sheet, do not post the link, and stop sharing it when you stop using this feed.</Banner>
+      <Toggle label="Sync from a Google Sheet" checked={s.sheets_enabled} onChange={(v) => patch({ sheets_enabled: v })} />
+      <Field label="Sheet link" help="Needs Date, Amount and Account columns; Redbark's Transactions only layout has them. Only https://docs.google.com links are accepted.">
+        <CommitInput class="mono" value={s.sheets_url} placeholder="https://docs.google.com/spreadsheets/d/…/edit#gid=0"
+          onCommit={(v) => patch({ sheets_url: v.trim() })} />
       </Field>
-      {!s.feed_webhook_url && <div class="label">No public HTTPS URL yet. Redbark cannot deliver to this machine directly.</div>}
-      {s.feed_webhook_last && <div class="label">Last delivery: {s.feed_webhook_last}</div>}
+
+      <Field label="Refresh every (minutes)" help="Both feeds refresh on this interval while the app is open. An unchanged sheet imports nothing.">
+        <CommitInput type="number" value={String(s.feed_poll_minutes)} onCommit={(v) => patch({ feed_poll_minutes: Number(v) || 15 })} />
+      </Field>
+      <div class="row"><Button disabled={busy || !on} reason="Turn on a feed first" onClick={sync}>{busy ? <Busy>Refreshing</Busy> : "Refresh now"}</Button></div>
+      {s.feed_last_sync && <div class="label">Last refreshed: {s.feed_last_sync.replace("T", " ")}</div>}
+      {res && (res.reconnect ? <Banner kind="err">Reconnect required. {res.text}</Banner> : <Banner kind={res.ok ? "ok" : "err"}>{res.text}</Banner>)}
     </>
   );
 }
@@ -232,7 +239,7 @@ function Integrations() {
 
 function Security() {
   const secrets = boot.value!.secrets;
-  const names: Record<string, string> = { llm_anthropic: "Anthropic key", llm_openai: "OpenAI key", llm_deepseek: "DeepSeek key", llm_openrouter: "OpenRouter key", feed_redbark: "Redbark key", feed_webhook_secret: "Webhook secret", app_pin_hash: "PIN" };
+  const names: Record<string, string> = { llm_anthropic: "Anthropic key", llm_openai: "OpenAI key", llm_deepseek: "DeepSeek key", llm_openrouter: "OpenRouter key", feed_redbark: "Redbark key", app_pin_hash: "PIN" };
   const [cur, setCur] = useState(""), [pin, setPin] = useState(""), [again, setAgain] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const hasPin = secrets.app_pin_hash;
@@ -261,14 +268,33 @@ function Security() {
 }
 
 function About() {
-  const b = boot.value!;
+  const b = boot.value!, s = b.settings;
   return (
     <>
       <h3>About</h3>
-      <div class="card"><div><b>GridFinance</b> {b.app_version}</div><div class="label">A local-first budgeting app. The ledger, statements and exports are stored on this computer. When you configure an external AI provider or Redbark, the data needed for those requests leaves this computer — see PRIVACY.md.</div></div>
+      <div class="card"><div><b>GridFinance</b> {b.app_version}</div><div class="label">A local-first budgeting app. The ledger, statements and exports are stored on this computer. When you configure an external AI provider, Redbark or Google Sheets, the data needed for those requests leaves this computer — see PRIVACY.md.</div></div>
       {b.data_warning && <Banner kind="warn">{b.data_warning}</Banner>}
       {b.secrets_broken.length > 0 && <Banner kind="err">Some stored credentials could not be decrypted on this Windows account. Re-enter them in Assistant, Feeds or Security.</Banner>}
       {b.secrets_plain.length > 0 && <Banner kind="warn">Some credentials use the non-Windows development fallback and are not encrypted. Re-enter them on Windows or remove them.</Banner>}
+      <div class="card">
+        <b>Updates</b>
+        <div class="label">Checks api.github.com for the latest published release. No personal data is sent, and the app never downloads or installs anything itself.</div>
+        <div class="row">
+          <Toggle label="Check for updates automatically" checked={s.update_checks} onChange={(v) => patch({ update_checks: v })} />
+          <span class="grow" />
+          <Button small disabled={checking.value} onClick={async () => {
+            const info = await checkForUpdate();
+            if (info?.available) toast(`Version ${info.latest} is available`);
+            else if (info?.reason) toast(info.reason);
+            else if (info) toast("You are up to date");
+          }}>{checking.value ? <Busy>Checking</Busy> : "Check now"}</Button>
+        </div>
+        {update.value?.available && update.value.latest !== s.update_dismissed && (
+          <div class="row"><span class="grow">Version {update.value.latest} is available.</span>
+            <Button small onClick={() => openUpdate(update.value!)}>Download</Button></div>
+        )}
+        {updateError.value && <div class="label">{updateError.value}</div>}
+      </div>
       <div class="card"><b>Not financial advice</b><div class="label">GridFinance is a budgeting tool, not a financial adviser. Figures, forecasts and AI output may be wrong; verify before acting. Nothing here is a recommendation to buy, sell or borrow.</div></div>
       <div class="card"><b>Data directory</b><Cmd c={b.data_dir} /></div>
       <div class="card"><b>Privacy and legal</b><div class="label">PRIVACY.md, TERMS.md and THIRD_PARTY_NOTICES.md are installed beside the app. The notices list the open-source components and their licences.</div></div>

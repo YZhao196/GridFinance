@@ -9,6 +9,7 @@ export interface DesktopApi {
   position(): Promise<{ x: number; y: number }>;
   move_to(x: number, y: number): Promise<void>;
   begin_resize(edge: string): Promise<void>;
+  open_url(url: string): Promise<boolean>;
 }
 
 export const desktop = signal<DesktopApi | null>(null);

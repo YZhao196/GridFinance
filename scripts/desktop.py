@@ -252,6 +252,15 @@ class _DesktopApi:
         if self.hwnd and hit:
             _start_move(self.hwnd, hit)
 
+    def open_url(self, url: str) -> bool:
+        """Open a release page in the default browser; nothing else is allowed."""
+        target = str(url or "")
+        if not target.startswith("https://github.com/YZhao196/GridFinance/releases/"):
+            return False
+        import webbrowser
+
+        return bool(webbrowser.open(target))
+
 
 def _log():
     try:

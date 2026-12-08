@@ -258,12 +258,13 @@ def _unlinked_match(store, remote: RemoteAccount) -> Account | None:
     """A manually created account this remote account probably is.
 
     A statement-first user has an account with no external id; matching it by masked
-    number, then by name, avoids a second copy of the same money. Only an unambiguous
-    match is adopted — two candidate accounts is a question, not a guess.
+    number, then by name, avoids a second copy of the same money. An account with a stale
+    external id but no provider is still unowned by any feed, so it is adoptable too. Only
+    an unambiguous match is adopted — two candidate accounts is a question, not a guess.
     """
     candidates = [
         account for account in store.view().accounts
-        if not account.external_id
+        if (not account.external_id or not account.provider)
         and (not account.currency or not remote.currency
              or account.currency.strip().upper() == remote.currency.strip().upper())
         # Two different masked numbers are two different accounts, whatever the names.
@@ -372,8 +373,8 @@ def apply_fetch(
 
     This is the half every provider shares: currency policy, account upsert, the
     high-water mark, and the promise that an undated row is counted rather than dropped.
-    A webhook delivery carries transactions and no balances, so it turns the balance
-    warning off instead of repeating it on every chunk.
+    A transaction-only feed (a Google Sheet) has no balances, so it turns that warning
+    off rather than repeating it on every refresh.
     """
     currency = (store.settings.currency or "").strip().upper()
     summaries: list[imp.ImportSummary] = []

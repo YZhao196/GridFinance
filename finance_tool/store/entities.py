@@ -499,14 +499,18 @@ class Settings:
     # Tools the user has switched off in the assistant's Tools panel.
     ai_tools_off: list[str] = field(default_factory=list)
     review_threshold: float = 0.6
+    # Automatic update checks ask api.github.com for the latest release.
+    update_checks: bool = True
+    update_dismissed: str = ""
     feed_provider: str = ""
     feed_include_pending: bool = False
     inbox_poll_minutes: int = 15
-    feed_poll_minutes: int = 60
-    # The inbound Redbark webhook. Its signing secret lives in secrets.json.
-    feed_webhook_enabled: bool = False
-    feed_webhook_url: str = ""       # the public HTTPS address registered with Redbark
-    feed_webhook_last: str = ""
+    feed_poll_minutes: int = 15
+    # A link-shared Google Sheet, usually Redbark's "Transactions only" destination.
+    sheets_enabled: bool = False
+    sheets_url: str = ""
+    sheets_hash: str = ""            # the last CSV's hash, so an unchanged sheet is a no-op
+    feed_last_sync: str = ""
     onboarded: bool = False
     # Canvas layouts were stored in twelve columns; the square dot grid needs a one-time
     # doubling of every horizontal coordinate. Set once that migration has run.

@@ -10,5 +10,5 @@ export default defineConfig({
     target: "es2022",
     rollupOptions: { output: { entryFileNames: "assets/gridfinance-[hash].js", chunkFileNames: "assets/chunk-[hash].js" } },
   },
-  server: { port: 5173, proxy: { "/api": "http://127.0.0.1:8000", "/webhooks": "http://127.0.0.1:8000" } },
+  server: { port: 5173, proxy: { "/api": "http://127.0.0.1:8000" } },
 });

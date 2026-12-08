@@ -82,7 +82,7 @@ def test_there_is_no_field_for_a_bank_password():
     assert not any("password" in name for name in fields)
     assert set(SECRET_KEYS) == {
         "llm_anthropic", "llm_openai", "llm_deepseek", "llm_openrouter",
-        "llm_custom", "feed_redbark", "feed_webhook_secret", "app_pin_hash",
+        "llm_custom", "feed_redbark", "app_pin_hash",
     }
 
 

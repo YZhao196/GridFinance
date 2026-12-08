@@ -56,12 +56,21 @@ Data Right data intermediary; its own privacy policy, consent flow and security 
 apply to that exchange. GridFinance never receives or stores your internet-banking
 password and cannot move money.
 
-If you use Redbark's webhook instead of the poll, Redbark POSTs signed transaction events
-to a public HTTPS address you configure. The app verifies the signature before importing
-anything, and only while the webhook is switched on with a stored signing secret. Because
-the app listens on loopback only, that address is a tunnel you run yourself; the tunnel
-provider terminates TLS and can see the payload in transit. Use a tunnel you trust, and
-turn the webhook off when you are not using it.
+If you use the Google Sheets feed, the app fetches the sheet from `docs.google.com` on the
+refresh interval while it is open. Google sees those requests and hosts the sheet. The
+sheet must be shared as "anyone with the link (Viewer)", so anyone who obtains the link can
+read every transaction in it; GridFinance stores no Google credentials. Use a dedicated
+transactions-only sheet, do not post the link, and stop sharing it when you stop using the
+feed.
+
+## Update checks
+
+Unless you turn it off, the app asks `api.github.com` for this repository's latest
+published release shortly after launch and hourly while it is open. The request carries no
+account or ledger data — GitHub sees the connection metadata it would see for any request,
+including your IP address. The check never downloads or installs anything; a newer release
+is offered as a link to its release page. Turn it off with **Check for updates
+automatically** in Settings → About, which also has a manual **Check now**.
 
 ## What the app does not do
 

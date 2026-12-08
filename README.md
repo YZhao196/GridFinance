@@ -115,6 +115,18 @@ What is available in 2026:
 Expect SmartScreen to warn until a trusted certificate is used *and* the download has some
 reputation; signing removes “Unknown publisher”, not every warning on day one.
 
+## Updates
+
+The app checks GitHub for the latest published release shortly after launch and hourly
+while it is open. When a newer version exists it shows a banner with a **Download** link
+to the release page and a **Later** button; Settings → About turns the check off and has a
+manual **Check now**. Nothing is downloaded or installed automatically.
+
+Only a published Release is offered, so publishing one is the release step: tag it, update
+`__version__`, attach `GridFinance-<version>-setup.exe` and `SHA256SUMS.txt`, and older
+builds will offer it. A push to `main` alone is not an installable update and is
+deliberately not offered.
+
 ## Test
 
 ```powershell
@@ -204,27 +216,25 @@ assistant API's `/ask` and `/models`.
 Models without tool support can still classify, but the assistant's tools need a model that
 supports them; the error names the model rather than failing silently.
 
-## Redbark webhook
+## Redbark without the API: Google Sheets
 
-Redbark can push `transactions.synced` events instead of, or as well as, the poll. Redbark
-delivers **only over HTTPS**, so the app's loopback endpoint has to sit behind an HTTPS
-tunnel. In Settings → Feeds, turn on **Accept Redbark webhooks**, paste the signing secret
-Redbark shows you once, and run a tunnel — for example:
+Redbark's **Saver** plan (A$10/month) writes transactions to a Google Sheet but does not
+include API or webhook access. GridFinance can read that sheet directly:
 
-```powershell
-cloudflared tunnel --url http://127.0.0.1:8000
-```
+1. In Redbark, add a **Google Sheets** destination and choose the **Transactions only**
+   layout.
+2. In Google Drive, share the sheet as **Anyone with the link (Viewer)**.
+3. In Settings → Feeds, turn on **Sync from a Google Sheet** and paste the link.
 
-Only the tunnel's local leg is HTTP; the public address it prints is `https://…`.
+The link is the credential: anyone who obtains it can read the sheet. Use a dedicated
+transactions-only sheet, do not post the link, and stop sharing it when you stop using the
+feed. The sheet needs Date, Amount and Account columns; Redbark's layout has them.
 
-Enter that public address as the **Public webhook URL**, ending in
-`/webhooks/redbark`, and register the same URL with Redbark. It must start with
-`https://`: Redbark rejects plain HTTP, IP literals and private hostnames, and GridFinance
-refuses to save an `http://` URL. The app itself stays reachable only from this machine.
-Deliveries are HMAC-SHA256 signed with a five-minute replay window, so a forged request is
-refused before anything is imported. Large syncs arrive in chunks and Redbark retries;
-redelivery and chunking are safe because every delivery is applied as an upsert. Pending
-rows follow the **Include pending transactions** setting.
+While the app is open it refreshes on the **Refresh every (minutes)** interval (15 by
+default) and once shortly after launch. An unchanged sheet is recognised by hashing the
+CSV, so a refresh with nothing new imports nothing. New rows go through the same
+account, currency and dedupe pipeline as the API; pending rows follow **Include pending
+transactions**. Everything else — importing statements, the assistant — works as before.
 
 ## Running the integration surfaces
 
@@ -302,8 +312,9 @@ you pass `--force`; force takes a backup of the database, secrets and profile fi
   feeds are read-only and statements are files.
 - **The app is local-first, not local-only.** Ledger and statement files stay on this
   machine. The only outbound requests are the ones you configure: Redbark (if bank sync is
-  on) and the AI provider you choose. The web UI, the assistant bridge and the read API
-  are loopback-only.
+  on), Google Sheets (if enabled), the AI provider you choose, and the GitHub update check.
+  The update check can be turned off in Settings → About; the web UI, the assistant bridge
+  and the read API are loopback-only.
 - **The web API needs a fresh launch token.** The launcher puts a per-launch token in the
   URL fragment; API requests without it are refused, so another local process cannot drive
   the write-capable API just by finding the port.

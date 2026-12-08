@@ -8,6 +8,7 @@ import { Notifications, PageHead, Palette, Rail, Teach, Topbar, paletteOpen, rai
 import {
   activeId, boot, closePop, editing, fatal, init, loading, loadTiles, openAssistant, openPop, page, popouts, redoLayout, refresh, selections, setSelection, toast, errorText, undoLayout,
 } from "./state";
+import { checkForUpdate, openUpdate, update } from "./updates";
 import { ChatPop } from "./surfaces/Chat";
 import { EditorPop, ListPop, PeekPop, RangePop, SuggestionsPop } from "./surfaces/Editor";
 import { ImportPop, droppedFiles } from "./surfaces/Import";
@@ -96,12 +97,66 @@ function WindowEdges() {
   );
 }
 
+/** Feeds refresh while the window is open; an unchanged sheet answers 304 and costs nothing. */
+function useFeedPoll() {
+  const minutes = boot.value?.settings.feed_poll_minutes ?? 15;
+  const enabled = !!(boot.value?.settings.enable_bank_sync || boot.value?.settings.sheets_enabled);
+  useEffect(() => {
+    if (!boot.value || !enabled) return;
+    let stopped = false;
+    const tick = async () => {
+      try {
+        const r = await api.post<{ imported: number; text: string }>("/api/sync");
+        if (!stopped && r.imported > 0) { await refresh(); toast(`Feeds: ${r.text}`); }
+      } catch { /* a failed refresh is retried on the next tick */ }
+    };
+    const first = setTimeout(tick, 4000);
+    const t = setInterval(tick, Math.max(1, minutes) * 60_000);
+    return () => { stopped = true; clearTimeout(first); clearInterval(t); };
+  }, [minutes, enabled, !!boot.value]);
+}
+
+/** Ask GitHub shortly after launch and hourly while the window is open. */
+function useUpdateCheck() {
+  const enabled = boot.value?.settings.update_checks ?? true;
+  useEffect(() => {
+    if (!boot.value || !enabled) return;
+    const first = setTimeout(() => { void checkForUpdate(); }, 5000);
+    const timer = setInterval(() => { void checkForUpdate(); }, 60 * 60 * 1000);
+    return () => { clearTimeout(first); clearInterval(timer); };
+  }, [enabled, !!boot.value]);
+}
+
+function UpdateBanner() {
+  const info = update.value;
+  const dismissed = boot.value?.settings.update_dismissed ?? "";
+  if (!info?.available || !info.url || info.latest === dismissed) return null;
+  const later = async () => {
+    await api.patch("/api/settings", { update_dismissed: info.latest });
+    await refresh();
+  };
+  return (
+    <div class="page-banner">
+      <Banner kind="warn" action={
+        <div class="row">
+          <Button small onClick={() => openUpdate(info)}>Download</Button>
+          <Button small kind="ghost" onClick={later}>Later</Button>
+        </div>
+      }>
+        GridFinance {info.latest} is available. You have {info.current}.
+      </Banner>
+    </div>
+  );
+}
+
 export function App() {
   useEffect(() => { init(); }, []);
   useEffect(() => initDesktop(), []);
   useKeyboard();
   useDrop();
   useInboxPoll();
+  useFeedPoll();
+  useUpdateCheck();
   useEffect(() => { document.body.classList.toggle("no-anim", boot.value?.settings.animate === false); }, [boot.value?.settings.animate]);
 
   if (loading.value) return <div class="boot"><span class="spin" /></div>;
@@ -116,6 +171,7 @@ export function App() {
       <Rail />
       <main class="main">
         <Topbar />
+        <UpdateBanner />
         <PageHead />
         {boot.value?.read_only && <div class="page-banner"><Banner kind="warn">Another window has the store open. Nothing is written from this window.</Banner></div>}
         <div class="page-body">

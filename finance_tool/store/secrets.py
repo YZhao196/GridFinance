@@ -35,7 +35,6 @@ SECRET_KEYS = (
     "llm_openrouter",
     "llm_custom",
     "feed_redbark",
-    "feed_webhook_secret",
     "app_pin_hash",
 )
 
@@ -119,7 +118,6 @@ class Secrets:
     llm_openrouter: str | None = None
     llm_custom: str | None = None
     feed_redbark: str | None = None
-    feed_webhook_secret: str | None = None
     app_pin_hash: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     broken: set[str] = field(default_factory=set, compare=False)

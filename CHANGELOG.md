@@ -9,12 +9,15 @@
 - **Frameless window.** The desktop window has no system titlebar. Minimise, maximise and
   close sit in the topbar, which also drags the window; the edges resize it, and maximise
   stops at the taskbar rather than covering it.
-- **Redbark webhook.** Settings → Feeds can also accept Redbark's signed
-  `transactions.synced` deliveries on `/webhooks/redbark`. The public webhook URL must be
-  HTTPS (Redbark refuses plain HTTP, IP addresses and private hosts), and the app refuses
-  to save one that is not. The signature is HMAC-SHA256 with a five-minute replay window;
-  chunked and retried deliveries go through the same account, currency and dedupe
-  pipeline as the poll.
+- **Google Sheets feed.** Settings → Feeds can poll a link-shared Google Sheet — Redbark's
+  Saver destination — while the app is open, hashing the CSV so an unchanged sheet imports
+  nothing. New rows go through the same account, currency and dedupe pipeline as the API.
+  The link is the credential, so the UI warns that anyone with the link can read the sheet.
+  Feeds now refresh automatically on the interval instead of waiting for the button.
+- **Update checks.** The app asks GitHub for the latest published release shortly after
+  launch and hourly, and offers a newer version with a download link and a Later button.
+  Settings → About can turn the check off or run it on demand. Nothing is downloaded or
+  installed automatically; a push without a published release is not offered.
 - **Security hardening.** The web API requires a per-launch token in the URL fragment; the
   PIN is 8–32 digits, salted with PBKDF2, rate-limited and refused when undecryptable; the
   assistant starts read-only with ask-first on; disabled tools are rejected inside

@@ -39,3 +39,11 @@ def test_window_calls_without_a_native_window_are_no_ops():
 
     assert api.position() == {"x": 0, "y": 0}
     assert api.state()["maximized"] is False
+
+
+def test_only_release_pages_may_be_opened():
+    api = _module()._DesktopApi()
+
+    assert api.open_url("https://example.com/release") is False
+    assert api.open_url("https://github.com/YZhao196/GridFinance") is False
+    assert api.open_url("file:///C:/Windows/system32/calc.exe") is False
