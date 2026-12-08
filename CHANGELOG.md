@@ -9,6 +9,12 @@
 - **Frameless window.** The desktop window has no system titlebar. Minimise, maximise and
   close sit in the topbar, which also drags the window; the edges resize it, and maximise
   stops at the taskbar rather than covering it.
+- **Redbark webhook.** Settings → Feeds can also accept Redbark's signed
+  `transactions.synced` deliveries on `/webhooks/redbark`. The public webhook URL must be
+  HTTPS (Redbark refuses plain HTTP, IP addresses and private hosts), and the app refuses
+  to save one that is not. The signature is HMAC-SHA256 with a five-minute replay window;
+  chunked and retried deliveries go through the same account, currency and dedupe
+  pipeline as the poll.
 - **Security hardening.** The web API requires a per-launch token in the URL fragment; the
   PIN is 8–32 digits, salted with PBKDF2, rate-limited and refused when undecryptable; the
   assistant starts read-only with ask-first on; disabled tools are rejected inside

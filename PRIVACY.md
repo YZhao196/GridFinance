@@ -56,6 +56,13 @@ Data Right data intermediary; its own privacy policy, consent flow and security 
 apply to that exchange. GridFinance never receives or stores your internet-banking
 password and cannot move money.
 
+If you use Redbark's webhook instead of the poll, Redbark POSTs signed transaction events
+to a public HTTPS address you configure. The app verifies the signature before importing
+anything, and only while the webhook is switched on with a stored signing secret. Because
+the app listens on loopback only, that address is a tunnel you run yourself; the tunnel
+provider terminates TLS and can see the payload in transit. Use a tunnel you trust, and
+turn the webhook off when you are not using it.
+
 ## What the app does not do
 
 - No analytics, crash reporting, advertising or telemetry.

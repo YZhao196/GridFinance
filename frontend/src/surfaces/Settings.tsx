@@ -125,6 +125,20 @@ function Feeds() {
       <Field label="Poll every (minutes)"><CommitInput type="number" value={String(s.feed_poll_minutes)} onCommit={(v) => patch({ feed_poll_minutes: Number(v) || 60 })} /></Field>
       <div class="row"><Button disabled={busy || !s.enable_bank_sync} reason="Turn on bank sync first" onClick={async () => { setBusy(true); try { setRes(await api.post("/api/sync")); await refresh(); } catch (e) { setRes({ ok: false, text: errorText(e), reconnect: false }); } finally { setBusy(false); } }}>{busy ? <Busy>Syncing</Busy> : "Sync now"}</Button></div>
       {res && (res.reconnect ? <Banner kind="err">Reconnect required. {res.text}</Banner> : <Banner kind={res.ok ? "ok" : "err"}>{res.text}</Banner>)}
+
+      <div style={{ borderTop: "1px solid var(--border-tile)", paddingTop: 16 }}><h3>Redbark webhook</h3></div>
+      <div class="sec">Redbark can also push signed transaction events. It delivers only to a public HTTPS address, so run an HTTPS tunnel (for example cloudflared) that forwards to <span class="mono">/webhooks/redbark</span> on this machine, then enter that tunnel's URL here. The signing secret is shown once by Redbark.</div>
+      <Toggle label="Accept Redbark webhooks" checked={s.feed_webhook_enabled} onChange={(v) => patch({ feed_webhook_enabled: v })} />
+      <Secret name="feed_webhook_secret" label="Webhook signing secret" />
+      <Field label="Public webhook URL" help="Must start with https:// — Redbark refuses plain HTTP, IP addresses and private hosts. Register the same URL with Redbark.">
+        <div class="row">
+          <CommitInput class="grow mono" value={s.feed_webhook_url} placeholder="https://example.trycloudflare.com/webhooks/redbark"
+            onCommit={(v) => patch({ feed_webhook_url: v.trim() })} />
+          <Button small disabled={!s.feed_webhook_url} onClick={() => copy(s.feed_webhook_url)}>Copy</Button>
+        </div>
+      </Field>
+      {!s.feed_webhook_url && <div class="label">No public HTTPS URL yet. Redbark cannot deliver to this machine directly.</div>}
+      {s.feed_webhook_last && <div class="label">Last delivery: {s.feed_webhook_last}</div>}
     </>
   );
 }
@@ -218,7 +232,7 @@ function Integrations() {
 
 function Security() {
   const secrets = boot.value!.secrets;
-  const names: Record<string, string> = { llm_anthropic: "Anthropic key", llm_openai: "OpenAI key", llm_deepseek: "DeepSeek key", llm_openrouter: "OpenRouter key", feed_redbark: "Redbark key", app_pin_hash: "PIN" };
+  const names: Record<string, string> = { llm_anthropic: "Anthropic key", llm_openai: "OpenAI key", llm_deepseek: "DeepSeek key", llm_openrouter: "OpenRouter key", feed_redbark: "Redbark key", feed_webhook_secret: "Webhook secret", app_pin_hash: "PIN" };
   const [cur, setCur] = useState(""), [pin, setPin] = useState(""), [again, setAgain] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const hasPin = secrets.app_pin_hash;

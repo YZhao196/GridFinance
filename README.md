@@ -204,6 +204,28 @@ assistant API's `/ask` and `/models`.
 Models without tool support can still classify, but the assistant's tools need a model that
 supports them; the error names the model rather than failing silently.
 
+## Redbark webhook
+
+Redbark can push `transactions.synced` events instead of, or as well as, the poll. Redbark
+delivers **only over HTTPS**, so the app's loopback endpoint has to sit behind an HTTPS
+tunnel. In Settings → Feeds, turn on **Accept Redbark webhooks**, paste the signing secret
+Redbark shows you once, and run a tunnel — for example:
+
+```powershell
+cloudflared tunnel --url http://127.0.0.1:8000
+```
+
+Only the tunnel's local leg is HTTP; the public address it prints is `https://…`.
+
+Enter that public address as the **Public webhook URL**, ending in
+`/webhooks/redbark`, and register the same URL with Redbark. It must start with
+`https://`: Redbark rejects plain HTTP, IP literals and private hostnames, and GridFinance
+refuses to save an `http://` URL. The app itself stays reachable only from this machine.
+Deliveries are HMAC-SHA256 signed with a five-minute replay window, so a forged request is
+refused before anything is imported. Large syncs arrive in chunks and Redbark retries;
+redelivery and chunking are safe because every delivery is applied as an upsert. Pending
+rows follow the **Include pending transactions** setting.
+
 ## Running the integration surfaces
 
 Three optional surfaces, all reading the same `data/` directory. The full integration guide

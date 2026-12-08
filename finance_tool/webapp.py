@@ -39,7 +39,9 @@ from finance_tool.assistant.tools import TOOL_SPECS, WRITE_TOOLS, execute_tool
 from finance_tool.engine import audit as auditlog
 from finance_tool.engine import categories as cats
 from finance_tool.engine import categorise as cat
-from finance_tool.engine import classify, exports, intake, search, shared, sync, transfers
+from finance_tool.engine import (
+    classify, exports, intake, search, shared, sync, transfers, webhooks,
+)
 from finance_tool.engine import periods as per
 from finance_tool.engine import review
 from finance_tool.hooks import library as hooks
@@ -59,6 +61,7 @@ from finance_tool.store.store import Store, StoreError, new_id
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8000
 MAX_BODY = 64 * 1024 * 1024          # statements arrive base64-encoded
+MAX_WEBHOOK_BODY = 8 * 1024 * 1024   # 500 Redbark transactions per chunk
 MAX_CONNECTIONS = 32
 
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL",
@@ -92,6 +95,7 @@ SETTING_FIELDS: dict[str, type] = {
     "ai_writes": bool, "ai_confirm": bool, "ai_tools_off": list, "review_threshold": float, "enable_bank_sync": bool,
     "feed_provider": str, "feed_include_pending": bool, "inbox_poll_minutes": int,
     "feed_poll_minutes": int, "onboarded": bool,
+    "feed_webhook_enabled": bool, "feed_webhook_url": str, "feed_webhook_last": str,
 }
 
 DEFAULT_DASHBOARD = (
@@ -351,6 +355,11 @@ class WebApp:
                     raise ApiError(400, f"{name} is not a valid {kind.__name__}") from None
             if name == "review_threshold" and not 0 <= value <= 1:
                 raise ApiError(400, "The review threshold is between 0 and 100%.")
+            if name == "feed_webhook_url":
+                value = str(value or "").strip()
+                if value and not value.lower().startswith("https://"):
+                    raise ApiError(400, "The webhook URL must start with https://. "
+                                        "Redbark does not deliver over plain HTTP.")
             setattr(store.settings, name, value)
         if "anchor" in body:
             store.settings.anchor = _day(body["anchor"])
@@ -801,6 +810,32 @@ class WebApp:
                 "reconnect": result.needs_reconnect,
                 "warnings": result.warnings}
 
+    def webhook_redbark(self, raw: bytes, timestamp: str, signature: str) -> tuple[int, dict]:
+        """One signed Redbark delivery. The signature is the credential, not the token."""
+        if self.store.read_only:
+            return 503, {"error": "another window holds the store open"}
+        if not self.store.settings.feed_webhook_enabled:
+            return 503, {"error": "webhooks are turned off in Settings › Feeds"}
+        secret = self.secrets().feed_webhook_secret or ""
+        if not secret:
+            return 503, {"error": "no Redbark webhook signing secret is configured"}
+        if not webhooks.verify_signature(secret, timestamp, signature, raw):
+            return 401, {"error": "the webhook signature is not valid"}
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return 400, {"error": "the webhook body is not JSON"}
+        try:
+            outcome = webhooks.apply_event(
+                self.store, payload, today=self.today(),
+                include_pending=self.store.settings.feed_include_pending,
+                now=datetime.now())
+        except webhooks.WebhookError as exc:
+            return 400, {"error": str(exc)}
+        self.store.settings.feed_webhook_last = datetime.now().isoformat(timespec="seconds")
+        self.store.save()
+        return 200, outcome
+
     # ------------------------------------------------------------------ transfers
 
     def transfers_detect(self) -> dict:
@@ -1240,6 +1275,15 @@ class Server:
             return 405, {"error": "method not allowed"}
         return 404, {"error": "not found"}
 
+    def handle_webhook(self, raw: bytes, timestamp: str | None,
+                       signature: str | None) -> tuple[int, Any]:
+        """A signed inbound delivery, run on the thread that owns the store."""
+        try:
+            return self.worker.submit(self.app.webhook_redbark, raw, timestamp or "",
+                                      signature or "").result()
+        except Exception as exc:
+            return 500, {"error": f"{type(exc).__name__}: {exc}"}
+
     def serve_forever(self) -> None:
         try:
             self.httpd.serve_forever()
@@ -1310,6 +1354,27 @@ class _Handler(BaseHTTPRequestHandler):
         status, payload = self.server_ref.dispatch(method, self.path, body)
         self._send(status, payload)
 
+    WEBHOOK_PATH = "/webhooks/redbark"
+
+    def _is_webhook(self) -> bool:
+        return urlsplit(self.path).path.rstrip("/") == self.WEBHOOK_PATH
+
+    def _webhook(self) -> None:
+        """Read the raw body: the signature covers the bytes, before any parsing."""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            return self._send(400, {"error": "the request length is not a number"})
+        if length <= 0:
+            return self._send(400, {"error": "the webhook body is empty"})
+        if length > MAX_WEBHOOK_BODY:
+            return self._send(413, {"error": "request too large"})
+        raw = self.rfile.read(length)
+        status, payload = self.server_ref.handle_webhook(
+            raw, self.headers.get("X-Redbark-Timestamp"),
+            self.headers.get("X-Redbark-Signature"))
+        self._send(status, payload)
+
     def _static(self) -> None:
         root = self.server_ref.static_dir.resolve()
         route = unquote(urlsplit(self.path).path)
@@ -1339,22 +1404,36 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self) -> None:  # noqa: N802
-        if self.path.startswith("/api/"):
+        if self._is_webhook():
+            self._send(405, {"error": "method not allowed"})
+        elif self.path.startswith("/api/"):
             self._api("GET")
         else:
             self._static()
 
     def do_POST(self) -> None:  # noqa: N802
-        self._api("POST")
+        if self._is_webhook():
+            self._webhook()
+        else:
+            self._api("POST")
 
     def do_PUT(self) -> None:  # noqa: N802
-        self._api("PUT")
+        if self._is_webhook():
+            self._send(405, {"error": "method not allowed"})
+        else:
+            self._api("PUT")
 
     def do_PATCH(self) -> None:  # noqa: N802
-        self._api("PATCH")
+        if self._is_webhook():
+            self._send(405, {"error": "method not allowed"})
+        else:
+            self._api("PATCH")
 
     def do_DELETE(self) -> None:  # noqa: N802
-        self._api("DELETE")
+        if self._is_webhook():
+            self._send(405, {"error": "method not allowed"})
+        else:
+            self._api("DELETE")
 
     def log_message(self, *_args) -> None:
         """Quiet: a URL can carry a search and nothing here belongs in a log."""

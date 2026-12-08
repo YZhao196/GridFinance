@@ -366,11 +366,14 @@ def apply_fetch(
     today: date,
     imported_at: datetime | None = None,
     rules: list[Rule] | None = None,
+    warn_missing_balance: bool = True,
 ) -> SyncResult:
     """Put a feed's accounts and rows through the import pipeline.
 
     This is the half every provider shares: currency policy, account upsert, the
     high-water mark, and the promise that an undated row is counted rather than dropped.
+    A webhook delivery carries transactions and no balances, so it turns the balance
+    warning off instead of repeating it on every chunk.
     """
     currency = (store.settings.currency or "").strip().upper()
     summaries: list[imp.ImportSummary] = []
@@ -385,7 +388,8 @@ def apply_fetch(
         foreign = bool(remote.currency and remote.currency.upper() != currency)
         local = _local_account(store, remote, provider, today,
                                update_balance=not foreign)
-        if remote.balance is None and local.balance_as_of is None and not local.balance:
+        if (warn_missing_balance and remote.balance is None
+                and local.balance_as_of is None and not local.balance):
             warnings.append(
                 f"{remote.name}: the feed did not report a balance; it was recorded as "
                 "unknown")

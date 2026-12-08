@@ -249,8 +249,11 @@ sql, value_column, label_column, x_column, y_column, unit, created_at, updated_a
 **`Settings`** — preferences: `currency, lens, anchor, canvases, canvas_active,
 enable_bank_sync, animate`, plus `ai_provider, ai_model, ai_effort, ai_base_url, ai_writes,
 review_threshold, feed_provider, feed_include_pending,
-inbox_poll_minutes, feed_poll_minutes, onboarded`. `ai_writes` gates every assistant tool
-that mutates the store; credentials never live here (see §4.8).
+inbox_poll_minutes, feed_poll_minutes, feed_webhook_enabled, feed_webhook_url,
+feed_webhook_last, onboarded`. `ai_writes` gates every assistant tool that mutates the
+store; credentials never live here (see §4.8). `feed_webhook_url` is the public address
+registered with Redbark; `patch_settings` refuses anything that does not start with
+`https://`.
 
 **`StoreDocument`** — `schema_version` plus fourteen lists: `items, accounts, transactions,
 rules, goals, tracker, people, snapshots, reviews, imports, messages, notes, audit,
@@ -449,7 +452,7 @@ diff or hand to someone. It is what `atomic_write_json` is still for.
 ```
 llm_anthropic   llm_openai   llm_deepseek
 llm_openrouter  llm_custom   feed_redbark
-app_pin_hash
+feed_webhook_secret   app_pin_hash
 ```
 
 **Values are encrypted with Windows DPAPI** (`CryptProtectData`/`CryptUnprotectData` through
@@ -1014,6 +1017,43 @@ an expired credential all surface as "reconnect required". `describe()` on a fai
 "Sync failed: …" and can never be mistaken for "nothing new". There is a test that asserts
 a failed sync and an empty sync produce different results — a failed sync that looks like
 "no new transactions" is the failure mode that makes a user stop trusting the app.
+
+### 5.13 `webhooks` — Redbark's signed push
+
+```python
+verify_signature(secret, timestamp, signature, body, *, now=None) -> bool
+fetch_from_payload(payload, *, include_pending) -> tuple[FetchResult, str]
+apply_event(store, payload, *, today, include_pending, now=None) -> dict
+minor_units(currency) -> int
+```
+
+Redbark can push `transactions.synced` events instead of waiting for the poll.
+`POST /webhooks/redbark` on the app server accepts them **without the launch token**,
+because the HMAC is the credential: `X-Redbark-Signature` is `sha256=` + HMAC-SHA256 of
+`<X-Redbark-Timestamp>.<raw body>` under `Secrets.feed_webhook_secret`, and a timestamp
+more than five minutes from the clock is rejected. The endpoint answers 503 when
+`Settings.feed_webhook_enabled` is off or no secret is stored, 401 for a bad signature,
+400 for a body that is not JSON or does not name an event, and 200 otherwise.
+
+- **It is the same pipeline as the poll.** The payload becomes a `FetchResult` and goes
+  through `apply_fetch`, so currency policy, account adoption, dedupe and categorisation
+  are shared. The provider stays `redbark`, so `account_public_id` correlates with API v2
+  accounts and the two paths do not create two copies of one account.
+- **Amounts are minors.** Redbark sends integers in the currency's smallest unit; the
+  module converts with 0, 2 or 3 decimal places. `local_date` is preferred over the full
+  timestamps.
+- **Chunks are independent.** A large sync is several POSTs; each is applied as an upsert,
+  so a redelivery imports nothing new. Unknown event types return 200 and are ignored, so
+  a future type does not look like a failure and get retried or auto-disabled.
+- **No balance is not a warning here.** A delivery carries transactions and no balances,
+  so `apply_fetch(warn_missing_balance=False)` avoids repeating a warning on every chunk.
+- **Loopback means a tunnel, and the address must be HTTPS.** Redbark only delivers to a
+  public HTTPS URL and rejects plain HTTP, IP literals and private hosts, so the endpoint
+  must be exposed with a tunnel the user controls. `Settings.feed_webhook_url` holds that
+  public address for the UI and the API refuses to store one that is not `https://`. The
+  tunnel terminates TLS; the signature proves origin, not confidentiality.
+- **Read-only stores refuse.** Another window holding the store makes the endpoint answer
+  503 rather than write into a store this window does not own.
 
 ---
 
