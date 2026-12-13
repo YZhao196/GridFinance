@@ -12,16 +12,19 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import hmac
-import types
-import typing
-import json
+import logging
 import mimetypes
+import os
 import re
 import secrets as _secrets
 import sys
 import threading
 import time
+import types
+import typing
+import json
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import fields, is_dataclass, replace
@@ -61,8 +64,21 @@ from finance_tool.store.store import Store, StoreError, new_id
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8000
-MAX_BODY = 64 * 1024 * 1024          # statements arrive base64-encoded
-MAX_CONNECTIONS = 32
+MAX_BODY = 32 * 1024 * 1024          # statements arrive base64-encoded
+# Each in-flight upload buffers up to MAX_BODY. Eight concurrent requests keeps the worst
+# case near 256 MB instead of the ~2 GB that 64 MB × 32 allowed.
+MAX_CONNECTIONS = 8
+
+log = logging.getLogger("gridfinance.webapp")
+
+# The ledger holds account names, every transaction and the assistant profile, so the
+# shell gets a strict policy: assets from this origin only, no framing, no remote content.
+API_CSP = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+APP_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; "
+    "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; object-src 'none'"
+)
 
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL",
                    *(f"COM{i}" for i in range(1, 10)),
@@ -96,6 +112,7 @@ SETTING_FIELDS: dict[str, type] = {
     "feed_provider": str, "feed_include_pending": bool, "inbox_poll_minutes": int,
     "feed_poll_minutes": int, "sheets_enabled": bool, "sheets_url": str,
     "feed_last_sync": str, "update_checks": bool, "update_dismissed": str,
+    "inbox_auto_import": bool, "ai_sql": bool,
     "onboarded": bool,
 }
 
@@ -104,6 +121,66 @@ DEFAULT_DASHBOARD = (
     ("outgoing_ledger", 0, 4, 12, 7), ("incoming_ledger", 12, 4, 12, 7),
     ("savings_goals", 0, 11, 8, 4), ("bills_calendar", 8, 11, 16, 6),
 )
+
+
+def _is_network_path(value: str) -> bool:
+    """UNC, device or otherwise network-addressed paths never reach the migration.
+
+    Mapped network drives (``Z:\\``) do not start with ``\\\\``, so on Windows the drive
+    type is asked directly. A mapped share is still a network source even though its
+    text looks local.
+    """
+    text = value.strip()
+    if text.startswith("\\\\") or text.startswith("//") or text.startswith("\\?\\"):
+        return True
+    if sys.platform == "win32":
+        drive, _rest = os.path.splitdrive(text)
+        if drive.startswith("\\\\"):
+            return True
+        if drive:
+            try:
+                import ctypes
+
+                # DRIVE_REMOTE (4): a mapped network drive.
+                if ctypes.windll.kernel32.GetDriveTypeW(f"{drive}\\") == 4:
+                    return True
+            except (AttributeError, OSError, ValueError):
+                pass
+    return False
+
+
+def _same_or_within(child: Path, root: Path) -> bool:
+    child, root = Path(child), Path(root)
+    try:
+        child_s, root_s = os.path.normcase(str(child)), os.path.normcase(str(root))
+    except (TypeError, ValueError):
+        return False
+    return child_s == root_s or child_s.startswith(root_s.rstrip("\\/") + os.sep)
+
+
+def _is_reparse_point(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if os.path.islink(path):
+        return True
+    # FILE_ATTRIBUTE_REPARSE_POINT. A junction or symlink is not a database we trust.
+    return bool(getattr(info, "st_file_attributes", 0) & 0x400)
+
+
+def _has_reparse_between(path: Path, root: Path) -> bool:
+    """Whether the source or any directory between it and the allow-list root is a link."""
+    current = Path(path)
+    root = Path(root)
+    while True:
+        if _is_reparse_point(current):
+            return True
+        if os.path.normcase(str(current)) == os.path.normcase(str(root)):
+            return False
+        if not _same_or_within(current, root) or current.parent == current:
+            return False
+        current = current.parent
 
 
 def _check_types(entity: Any) -> None:
@@ -259,8 +336,9 @@ class WebApp:
             "views": {k: [{"id": a, "label": b} for a, b in v]
                       for k, v in hookviews.MERGED_VIEWS.items()},
             "custom_tiles": [_jsonable(t) for t in store.doc.custom_tiles],
-            "ai": {**status, "writes": store.settings.ai_writes, "confirm": store.settings.ai_confirm,
-                   "proposals": list(store.__dict__.get("proposals", []))},
+            "ai": {**status, "writes": store.settings.ai_writes,
+                   "confirm": store.settings.ai_confirm,
+                   "proposals": [_jsonable(p) for p in store.doc.proposals]},
             "secrets": sources,
             "secrets_broken": sorted(secrets.broken),
             "secrets_plain": sorted(secrets.plaintext),
@@ -268,6 +346,7 @@ class WebApp:
             "read_only": store.read_only,
             "data_dir": str(self.data_dir),
             "data_warning": paths.data_warning(self.data_dir),
+            "profile_external_change": self._profile_external_change(),
             "afm_found": self._afm_path() is not None,
             "version": store.version,
         }
@@ -275,6 +354,17 @@ class WebApp:
     def _afm_path(self) -> Path | None:
         candidate = paths.APP_ROOT.parent / "AI Finance Manager" / "data" / "finance.db"
         return candidate if candidate.exists() else None
+
+    def _profile_external_change(self) -> bool:
+        """Whether profile.md was edited outside the app and needs approval."""
+        if self.store.data_dir is None:
+            return False
+        path = exports.ensure_profile(self.store.data_dir / "profile.md")
+        try:
+            text = path.read_text(encoding="utf-8")
+        except OSError:
+            return False
+        return chat.profile_is_external(self.store, text)
 
     # ------------------------------------------------------------------ tiles
 
@@ -356,6 +446,10 @@ class WebApp:
                     raise ApiError(400, f"{name} is not a valid {kind.__name__}") from None
             if name == "review_threshold" and not 0 <= value <= 1:
                 raise ApiError(400, "The review threshold is between 0 and 100%.")
+            if name == "ai_base_url":
+                problem = factory.base_url_problem(str(value or ""))
+                if problem:
+                    raise ApiError(400, problem)
             if name == "sheets_url":
                 value = str(value or "").strip()
                 if value:
@@ -454,6 +548,9 @@ class WebApp:
         except (TypeError, ValueError, KeyError) as exc:
             raise ApiError(400, f"That {table[:-1] if table.endswith('s') else table} "
                                 f"could not be read: {exc}") from exc
+        if table == "transactions" and entity_id is None and not getattr(entity, "provenance", ""):
+            # A row typed into the app is trusted; an imported row keeps its provenance.
+            entity.provenance = "user"
         if table == "rules" and (getattr(entity, "match_type", "") or "").lower() == "regex" \
                 and not cat.is_safe_regex(getattr(entity, "match", "")):
             raise ApiError(400, "That regex is too complex or unsafe to run.")
@@ -799,13 +896,33 @@ class WebApp:
             })
         return {"files": result}
 
-    def scan_inbox(self) -> dict:
-        outcomes = intake.scan_inbox(self.store, folder=self.data_dir / "statements" / "inbox",
+    def scan_inbox(self, body: dict | None = None) -> dict:
+        """Report the inbox, and import it only with explicit approval.
+
+        The folder may live in a cloud-synced tree, so a file appearing there is not the
+        same as the user asking for it. The background poll therefore lists files; a
+        person clicking Scan (or the auto-import setting) is the approval.
+        """
+        inbox = self.data_dir / "statements" / "inbox"
+        approved = bool((body or {}).get("approve")) or self.store.settings.inbox_auto_import
+        if not approved:
+            inbox.mkdir(parents=True, exist_ok=True)
+            waiting = sorted(p for p in inbox.iterdir()
+                             if p.is_file() and p.suffix.casefold() in intake.INBOX_SUFFIXES)
+            return {"files": [{"filename": p.name, "status": "awaiting_approval",
+                               "error": "", "warnings": [],
+                               "text": f"{p.name}: waiting for your approval"}
+                              for p in waiting],
+                    "pending": len(waiting), "approved": False,
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                    "inbox": str(inbox)}
+        outcomes = intake.scan_inbox(self.store, folder=inbox,
                                      processed_dir=self.data_dir / "statements" / "processed")
         return {"files": [{"filename": o.filename, "status": o.status, "error": o.error,
                            "text": o.describe(), "warnings": o.warnings} for o in outcomes],
+                "pending": 0, "approved": True,
                 "at": datetime.now().isoformat(timespec="seconds"),
-                "inbox": str(self.data_dir / "statements" / "inbox")}
+                "inbox": str(inbox)}
 
     def check_update(self) -> dict:
         """The running version against the latest published GitHub release."""
@@ -967,9 +1084,8 @@ class WebApp:
 
     # ------------------------------------------------------------------ approvals (Ask first)
 
-    def _proposal(self, proposal_id: str) -> dict:
-        queue = self.store.__dict__.setdefault("proposals", [])
-        found = next((p for p in queue if p["id"] == proposal_id), None)
+    def _proposal(self, proposal_id: str):
+        found = next((p for p in self.store.doc.proposals if p.id == proposal_id), None)
         if found is None:
             raise ApiError(404, "that change was already decided, or the app restarted")
         return found
@@ -977,9 +1093,9 @@ class WebApp:
     def proposal_approve(self, proposal_id: str) -> dict:
         entry = self._proposal(proposal_id)
         snapshot = self.store.revision("before-approve")
-        result = json.loads(execute_tool(self.store, entry["tool"], entry["args"],
+        result = json.loads(execute_tool(self.store, entry.tool, dict(entry.args or {}),
                                          today=self.today(), approved=True))
-        self.store.__dict__["proposals"].remove(entry)
+        self.store.doc.proposals.remove(entry)
         if "error" in result:
             raise ApiError(400, str(result["error"]))
         self.store.save()
@@ -1002,9 +1118,9 @@ class WebApp:
 
     def proposal_reject(self, proposal_id: str) -> dict:
         entry = self._proposal(proposal_id)
-        self.store.__dict__["proposals"].remove(entry)
-        auditlog.record(self.store, "user", "reject_ai_change", target=entry["tool"],
-                        detail=json.dumps(entry["args"])[:200])
+        self.store.doc.proposals.remove(entry)
+        auditlog.record(self.store, "user", "reject_ai_change", target=entry.tool,
+                        detail=json.dumps(entry.args)[:200])
         self.store.save()
         return {"ok": True}
 
@@ -1051,8 +1167,12 @@ class WebApp:
         for key in SECRET_KEYS if name is None else (name,):
             if key not in SECRET_KEYS:
                 raise ApiError(404, "unknown credential")
-            if key == "app_pin_hash" and name is None:
-                continue
+            if key == "app_pin_hash":
+                # The PIN is only changed through pin_set, which proves the current one.
+                # Clear-all skips it too; a named delete is refused rather than ignored.
+                if name is None:
+                    continue
+                raise ApiError(403, "The PIN can only be changed with the current PIN.")
             secrets.revoke(key)
         save_secrets(secrets, self.secrets_file)
         return {"ok": True, "secrets": {n: secrets.has(n) for n in SECRET_KEYS}}
@@ -1075,11 +1195,18 @@ class WebApp:
 
     def profile_get(self) -> dict:
         path = exports.ensure_profile(self.data_dir / "profile.md")
-        return {"text": path.read_text(encoding="utf-8"), "path": str(path)}
+        text = path.read_text(encoding="utf-8")
+        return {"text": text, "path": str(path),
+                "external_change": chat.profile_is_external(self.store, text)}
 
     def profile_put(self, body: dict) -> dict:
         path = exports.ensure_profile(self.data_dir / "profile.md")
-        path.write_text(str(body.get("text") or ""), encoding="utf-8")
+        text = str(body.get("text") or "")
+        path.write_text(text, encoding="utf-8")
+        # Saving in the app is the approval: record the hash the assistant will trust.
+        self.store.settings.profile_hash = chat.profile_digest(text)
+        self.store.version += 1
+        self.store.save()
         return {"ok": True}
 
     def export_all(self) -> dict:
@@ -1118,10 +1245,65 @@ class WebApp:
 
     # ------------------------------------------------------------------ migration
 
+    def _migrate_roots(self) -> list[Path]:
+        """Directories a migration source may come from: AFM's own tree, by default."""
+        roots = [paths.APP_ROOT.parent / "AI Finance Manager"]
+        extra = os.environ.get("GRIDFINANCE_MIGRATE_DIR", "")
+        for part in extra.split(os.pathsep):
+            if part.strip():
+                try:
+                    roots.append(Path(part).expanduser().resolve())
+                except (OSError, ValueError):
+                    continue
+        return roots
+
+    def _migrate_source(self, raw: object) -> Path:
+        if raw in (None, ""):
+            found = self._afm_path()
+            if found is None:
+                raise ApiError(400, "there is no AI Finance Manager database to migrate")
+            # The auto-discovered path gets the same network/reparse checks as a supplied
+            # one; the environment could point the AFM tree at a synced or mapped share.
+            if _is_network_path(str(found)):
+                raise ApiError(400, "a network or UNC path is not allowed as a migration "
+                                    "source")
+            if _is_reparse_point(found):
+                raise ApiError(400, "the migration source is a link or reparse point, "
+                                    "which is not allowed")
+            return found
+        text = str(raw)
+        if _is_network_path(text):
+            raise ApiError(400, "a network or UNC path is not allowed as a migration source")
+        try:
+            source = Path(text).expanduser().resolve()
+        except (OSError, ValueError):
+            raise ApiError(400, "that path could not be read") from None
+        # Classify the resolved path too: a relative path or a link can land on a mapped
+        # drive that the raw string did not reveal.
+        if _is_network_path(str(source)):
+            raise ApiError(400, "a network or UNC path is not allowed as a migration source")
+        roots = self._migrate_roots()
+        root = next((r for r in roots if _same_or_within(source, r)), None)
+        if root is None:
+            raise ApiError(403, "the migration source must be the AI Finance Manager "
+                                "database or inside an approved folder")
+        if _has_reparse_between(source, root):
+            raise ApiError(400, "the migration source is a link or reparse point, which "
+                                "is not allowed")
+        return source
+
     def migrate(self, body: dict) -> dict:
         from finance_tool import migrate_afm
-        source = Path(str(body.get("path") or self._afm_path() or ""))
+        source = self._migrate_source(body.get("path"))
         dry = bool(body.get("dry_run", True))
+        if not dry:
+            # A non-dry migration replaces the live ledger, so it needs the same proof as
+            # changing the PIN. A dry run reads nothing but the source.
+            secrets = self.secrets()
+            if not secrets.app_pin_hash:
+                raise ApiError(403, "Set a PIN in Settings first; a real migration needs it.")
+            if not verify_pin(str(body.get("pin") or ""), secrets.app_pin_hash):
+                raise ApiError(403, "The PIN is not right.")
         # A store holding only the seeded Dashboard has nothing to protect, so it needs no force.
         view = self.store.view()
         empty = not (view.accounts or view.transactions or view.items or view.doc.messages)
@@ -1140,7 +1322,11 @@ class WebApp:
                     self.cache.clear()
                     self._seed()
         except (migrate_afm.MigrationError, StoreError) as exc:
-            raise ApiError(400, str(exc)) from exc
+            # The migration error can contain paths and SQLite wording; log it and give
+            # the UI a stable message instead.
+            log.exception("migration from %s failed", source)
+            raise ApiError(400, "The migration could not be completed. The details were "
+                                "written to the app log.") from exc
         return {"report": _jsonable(report), "text": report.describe(),
                 "balanced": report.balanced}
 
@@ -1184,7 +1370,7 @@ def _routes(app: WebApp) -> list[Route]:
         r("POST", "/api/suggestions/accept", lambda m, q, b: app.suggestion_accept(b)),
         r("POST", "/api/classify", lambda m, q, b: app.classify_now()),
         r("POST", "/api/import", lambda m, q, b: app.import_files(b)),
-        r("POST", "/api/import/scan", lambda m, q, b: app.scan_inbox()),
+        r("POST", "/api/import/scan", lambda m, q, b: app.scan_inbox(b)),
         r("POST", "/api/sync", lambda m, q, b: app.sync_now()),
         r("GET", "/api/update", lambda m, q, b: app.check_update()),
         r("GET", "/api/transfers", lambda m, q, b: app.transfers_detect()),
@@ -1288,10 +1474,18 @@ class Server:
                     return 200, result
                 except ApiError as exc:
                     return exc.status, {"error": exc.message}
-                except StoreError as exc:
-                    return 409, {"error": str(exc)}
-                except Exception as exc:
-                    return 500, {"error": f"{type(exc).__name__}: {exc}"}
+                except StoreError:
+                    # Details can name paths or SQLite internals. Keep them in the log.
+                    log.exception("store error on %s %s", method, route)
+                    return 409, {"error": "The change could not be saved because the "
+                                          "store changed or is unavailable. The details "
+                                          "were written to the app log."}
+                except Exception:
+                    # Details (paths, SQLite and provider text) go to the server log, not
+                    # to the client. The token holder still gets a stable message.
+                    log.exception("unhandled error on %s %s", method, route)
+                    return 500, {"error": "An unexpected error occurred. The details were "
+                                          "written to the app log."}
         if any(pattern.match(route) for _, pattern, _ in self.routes):
             return 405, {"error": "method not allowed"}
         return 404, {"error": "not found"}
@@ -1315,12 +1509,19 @@ class _Handler(BaseHTTPRequestHandler):
     timeout = 15
     server_ref: Server
 
+    def _security_headers(self, csp: str) -> None:
+        self.send_header("Content-Security-Policy", csp)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+
     def _send(self, status: int, payload: Any) -> None:
         body = json.dumps(_jsonable(payload), ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._security_headers(API_CSP)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1354,7 +1555,16 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _api(self, method: str) -> None:
         token = self.headers.get("X-GridFinance-Token") or ""
-        if not hmac.compare_digest(token, self.server_ref.token):
+        try:
+            # Compare bytes, not str: compare_digest raises TypeError on a non-ASCII str,
+            # and a hostile header must fail closed rather than drop the connection with a
+            # traceback.
+            provided = token.encode("utf-8", "surrogatepass")
+            expected = self.server_ref.token.encode("utf-8")
+            authorised = hmac.compare_digest(provided, expected)
+        except (TypeError, UnicodeError):
+            authorised = False
+        if not authorised:
             return self._send(401, {"error": "This window is not authorised. "
                                              "Open GridFinance from its launcher."})
         if not self._origin_ok():
@@ -1378,6 +1588,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(503)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self._security_headers(APP_CSP)
             self.end_headers()
             self.wfile.write(body)
             return
@@ -1391,6 +1602,7 @@ class _Handler(BaseHTTPRequestHandler):
         immutable = "/assets/" in route
         self.send_header("Cache-Control", "public, max-age=31536000, immutable"
                          if immutable else "no-cache")
+        self._security_headers(APP_CSP)
         self.end_headers()
         self.wfile.write(data)
 
@@ -1414,6 +1626,11 @@ class _Handler(BaseHTTPRequestHandler):
 
     def log_message(self, *_args) -> None:
         """Quiet: a URL can carry a search and nothing here belongs in a log."""
+
+
+def launch_hint(port: int, data_dir: Path | str) -> str:
+    """What a log or console may say about a launch: never the bearer token."""
+    return f"GridFinance listening on http://127.0.0.1:{port}/  (data: {data_dir})"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1443,7 +1660,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"could not start on port {args.port}: {exc}", file=sys.stderr)
         return 1
     url = server.url
-    print(f"GridFinance on {url}  (data: {data_dir})")
+    # The URL carries the token in its fragment. It goes to the browser, never to a log:
+    # a packaged build redirects stdout to data/gridfinance.log.
+    print(launch_hint(server.port, data_dir))
     if not args.no_browser:
         threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     try:

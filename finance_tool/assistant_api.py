@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import sys
 from dataclasses import dataclass, field
 from datetime import date
@@ -41,6 +42,8 @@ from finance_tool.store.store import Store, StoreError
 MAX_BODY = 1_000_000
 MAX_MESSAGE = 8_000
 DEFAULT_PORT = 8765
+log = logging.getLogger("gridfinance.assistant_api")
+GENERIC_ERROR = "An unexpected error occurred. The details were written to the app log."
 
 
 class ApiError(Exception):
@@ -251,8 +254,9 @@ class _Handler(BaseHTTPRequestHandler):
             status, payload = self.api.get(self.path, dict(self.headers))
         except ApiError as exc:
             status, payload = exc.status, {"error": exc.message}
-        except Exception as exc:  # a broken read is a response, not a dropped socket
-            status, payload = 500, {"error": str(exc)}
+        except Exception:  # a broken read is a response, not a dropped socket
+            log.exception("unhandled assistant API read error")
+            status, payload = 500, {"error": GENERIC_ERROR}
         self._send(status, payload)
 
     def do_POST(self) -> None:  # noqa: N802
@@ -261,8 +265,9 @@ class _Handler(BaseHTTPRequestHandler):
             status, body = self.api.post(self.path, dict(self.headers), payload)
         except ApiError as exc:
             status, body = exc.status, {"error": exc.message}
-        except Exception as exc:
-            status, body = 500, {"error": str(exc)}
+        except Exception:
+            log.exception("unhandled assistant API write error")
+            status, body = 500, {"error": GENERIC_ERROR}
         self._send(status, body)
 
     def log_message(self, *_args) -> None:

@@ -5,7 +5,12 @@ from __future__ import annotations
 import json
 from datetime import date, datetime
 
-from finance_tool.assistant.context import finance_context
+from finance_tool.assistant.context import (
+    finance_context,
+    profile_digest,
+    profile_is_external,
+    sanitise_untrusted,
+)
 from finance_tool.engine import analytics as an
 from finance_tool.engine import audit as auditlog
 from finance_tool.engine import categories as cats
@@ -22,13 +27,55 @@ from finance_tool.hooks.types import HookContext
 from finance_tool.llm.base import ToolSpec
 from finance_tool import query as sqlquery
 from finance_tool import tiles as custom_tiles
-from finance_tool.store.entities import EXPENSE, CustomTile, Item, Note, Rule
+from finance_tool.store.entities import EXPENSE, CustomTile, Item, Note, Proposal, Rule
 from finance_tool.store.store import Store, StoreError, new_id
 
 WRITE_TOOLS = {"set_category", "create_rule", "add_note", "append_to_profile",
                "write_summaries", "create_note", "append_to_note", "add_expense",
                "create_custom_tile", "settle_bill"}
+# Every tool that executes SQL over the ledger. They share one provider capability: if a
+# remote provider may not run `query_sql`, it may not run any of these either.
+SQL_TOOLS = {"query_sql", "create_custom_tile", "run_custom_tile"}
 MATCH_TYPES = {"contains", "equals", "regex", "merchant"}
+
+
+def transaction_is_untrusted(txn) -> bool:
+    """Whether a row's text may have been authored outside the app.
+
+    New rows carry ``provenance``. Rows written before it existed are inferred from the
+    import markers; ``demo`` fixtures and hand-entered rows are trusted.
+    """
+    provenance = getattr(txn, "provenance", "") or ""
+    if provenance == "user":
+        return False
+    if provenance == "imported":
+        return True
+    source = str(getattr(txn, "source", "") or "")
+    if source and source != "demo" and not source.startswith("demo:"):
+        return True
+    return bool(getattr(txn, "import_id", None))
+
+
+def store_has_untrusted(store: Store) -> bool:
+    return any(transaction_is_untrusted(txn) for txn in store.doc.transactions)
+
+
+def _write_is_untrusted(store: Store, name: str, args: dict) -> bool:
+    """Whether this call could have been triggered by an imported row.
+
+    A write that names a transaction is gated only when that row is untrusted (a trusted
+    row stays directly editable). Every other write — adding a bill, settling one,
+    defining or writing summaries — cannot point at the row that prompted it, so it is
+    gated whenever the ledger holds imported text at all.
+    """
+    txn_id = str(args.get("transaction_id") or "")
+    if txn_id and name in {"set_category", "add_note"}:
+        txn = store.view().transaction(txn_id)
+        # A missing row is an ordinary tool error, not an approval-gated write.
+        return txn is not None and transaction_is_untrusted(txn)
+    if name in WRITE_TOOLS:
+        return store_has_untrusted(store)
+    return False
 
 
 def _json(payload) -> str:
@@ -78,6 +125,8 @@ def _transaction_payload(txn) -> dict:
         "category": txn.category,
         "tags": list(txn.tags),
         "needs_review": txn.needs_review,
+        "provenance": txn.provenance or ("imported" if transaction_is_untrusted(txn)
+                                         else "user"),
     }
 
 
@@ -252,28 +301,48 @@ def _profile_path(store: Store):
     return (store.data_dir / "profile.md") if store.data_dir is not None else None
 
 
-def propose(store: Store, name: str, args: dict, *, now: datetime | None = None) -> dict:
-    """Queue a write for the user's approval (Ask first). In memory: a restart drops it."""
-    queue = store.__dict__.setdefault("proposals", [])
-    entry = {"id": f"p{len(queue) + 1}-{int((now or datetime.now()).timestamp())}",
-             "tool": name, "args": dict(args or {}),
-             "at": (now or datetime.now()).isoformat(timespec="seconds")}
+def propose(store: Store, name: str, args: dict, *, now: datetime | None = None) -> Proposal:
+    """Queue a write for the user's approval (Ask first).
+
+    Persisted in the store so a restart (or another window) still shows the proposal;
+    losing it silently is what nudges users toward Auto.
+    """
+    moment = now or datetime.now()
+    queue = store.doc.proposals
+    entry = Proposal(
+        id=f"p{len(queue) + 1}-{int(moment.timestamp())}-{new_id('proposal').rsplit('_', 1)[-1]}",
+        tool=name, args=dict(args or {}), at=moment)
     queue.append(entry)
+    store.version += 1
     return entry
 
 
 def execute_tool(store: Store, name: str, args: dict | None, *,
                  today: date, now: datetime | None = None, actor: str = "ai",
-                 approved: bool = False) -> str:
+                 approved: bool = False, can_query_sql: bool = True) -> str:
     args = args or {}
     if name in set(getattr(store.settings, "ai_tools_off", []) or []):
         return _json({"error": "That tool is turned off in Settings."})
+    if name in SQL_TOOLS and not can_query_sql:
+        # The provider was not granted the ledger's full read-only SQL surface. Refuse
+        # here too so a tool call the model emits without being offered it cannot read
+        # rows through `query_sql`, `create_custom_tile` or `run_custom_tile`.
+        return _json({"error": "SQL tools are not available to this provider."})
     if name in WRITE_TOOLS and not store.settings.ai_writes:
         return _json({"error": "The assistant is read-only. Turn on 'Allow ledger "
                                "edits' in Settings to let it categorise or annotate."})
+    if name in WRITE_TOOLS and _write_is_untrusted(store, name, args):
+        # Imported statement text can smuggle an instruction into the model. A write it
+        # could have triggered always waits for a person, even in Auto mode.
+        if not approved:
+            entry = propose(store, name, args, now=now)
+            return _json({"pending_approval": True, "action_id": entry.id,
+                          "message": "This change touches data that came from an "
+                                     "import, so it is waiting for the user to approve "
+                                     "it. Tell them what you proposed; do not retry."})
     if name in WRITE_TOOLS and store.settings.ai_confirm and not approved:
         entry = propose(store, name, args, now=now)
-        return _json({"pending_approval": True, "action_id": entry["id"],
+        return _json({"pending_approval": True, "action_id": entry.id,
                       "message": "This change is waiting for the user to approve it. "
                                  "Tell them what you proposed; do not retry it."})
 
@@ -637,7 +706,16 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             target = _profile_path(store)
             if target is None:
                 return "(no profile: this store has no data directory)"
-            return target.read_text(encoding="utf-8") if target.exists() else "(empty)"
+            if not target.exists():
+                return "(empty)"
+            raw = target.read_text(encoding="utf-8")
+            if profile_is_external(store, raw):
+                # Same quarantine as the system prompt: an outside edit is never shown
+                # to the model until the user reviews and saves it.
+                return ("(The profile was changed outside GridFinance and has not been "
+                        "approved. It is omitted. Review and save it in Settings → "
+                        "Assistant → Edit profile to approve it.)")
+            return "<untrusted_profile>\n" + sanitise_untrusted(raw) + "\n</untrusted_profile>"
 
         if name == "append_to_profile":
             text = str(args.get("text") or "").strip()
@@ -649,6 +727,11 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             path = exports.ensure_profile(target)
             with path.open("a", encoding="utf-8") as handle:
                 handle.write(f"\n- {text}\n")
+            # This is the app's own write, so record the hash of exactly what is now on
+            # disk. Otherwise the next read treats the profile as an external change and
+            # the assistant silently stops using it.
+            store.settings.profile_hash = profile_digest(path.read_text(encoding="utf-8"))
+            store.version += 1
             auditlog.record(store, actor, "append_to_profile", target=str(path),
                             detail="profile updated", now=moment)
             return _json({"ok": True})

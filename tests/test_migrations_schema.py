@@ -19,10 +19,12 @@ STAGE0_COLUMNS = {
     "transactions": (
         "merchant", "note", "category_source", "category_confidence",
         "needs_review", "import_id", "status", "value_date", "currency",
+        "provenance",
     ),
     "rules": ("name", "match_type", "amount_min", "amount_max", "active", "hit_count"),
 }
-STAGE0_TABLES = ("reviews", "imports", "messages", "notes", "audit", "custom_tiles")
+STAGE0_TABLES = ("reviews", "imports", "messages", "notes", "audit", "custom_tiles",
+                 "proposals")
 
 
 def _old_store(directory):

@@ -12,6 +12,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import secrets
 import sqlite3
 import time
@@ -37,6 +38,7 @@ NOT_FOUND = "urn:au-cds:error:cds-all:Resource/NotFound"
 
 
 PIN_ITERATIONS = 240_000
+log = logging.getLogger("gridfinance.httpapi")
 
 
 def hash_pin(pin: str) -> str:
@@ -168,8 +170,10 @@ class Api:
             return self._route(store, route, parse_qs(parts.query))
         except ValueError as exc:
             return 400, {"errors": [{"code": "bad-request", "title": str(exc)}]}
-        except Exception as exc:  # a broken read must be a response, not a dropped socket
-            return 500, {"errors": [{"code": "server-error", "title": str(exc)}]}
+        except Exception:  # a broken read must be a response, not a dropped socket
+            log.exception("unhandled CDR API read error")
+            return 500, {"errors": [{"code": "server-error",
+                                     "title": "An unexpected error occurred."}]}
         finally:
             store.close()
 

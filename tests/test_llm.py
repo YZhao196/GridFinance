@@ -96,7 +96,7 @@ def test_ollama_models_are_discovered_from_tags():
         {"name": "llama3.1:latest"}, {"name": "qwen2.5:7b"},
     ]}).encode()
 
-    models = factory.list_models("ollama", "http://ollama:11434/v1",
+    models = factory.list_models("ollama", "http://localhost:11434/v1",
                                  opener=lambda url, headers: payload)
 
     assert models == ["llama3.1:latest", "qwen2.5:7b"]
@@ -149,8 +149,8 @@ def test_an_unreachable_ollama_is_a_clear_error():
     def refuse(url, headers):
         raise OSError("connection refused")
 
-    with pytest.raises(base.LLMError, match="Could not reach Ollama at http://ollama:11434"):
-        factory.list_models("ollama", "http://ollama:11434", opener=refuse)
+    with pytest.raises(base.LLMError, match="Could not reach Ollama at http://localhost:11434"):
+        factory.list_models("ollama", "http://localhost:11434", opener=refuse)
 
 
 def test_a_missing_sdk_is_not_reported_as_configured(monkeypatch):

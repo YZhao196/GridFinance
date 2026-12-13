@@ -330,7 +330,7 @@ def main() -> None:
 
     try:
         from finance_tool import paths
-        from finance_tool.webapp import DEFAULT_PORT
+        from finance_tool.webapp import DEFAULT_PORT, launch_hint
 
         parser = argparse.ArgumentParser(prog="GridFinance")
         parser.add_argument("--data-dir", type=Path, default=paths.DATA_DIR)
@@ -343,7 +343,9 @@ def main() -> None:
 
         server = _server(args)
         url = server.url
-        print(f"GridFinance on {url}  (data: {args.data_dir})")
+        # The launch URL carries the per-launch token in its fragment. It is handed to the
+        # WebView directly, never printed: in a windowed build stdout is data/gridfinance.log.
+        print(launch_hint(server.port, args.data_dir))
         try:
             if args.no_browser:
                 threading.Event().wait()

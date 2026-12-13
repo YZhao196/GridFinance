@@ -1,6 +1,6 @@
 # Privacy
 
-_Last updated: 7 December 2026 · applies to GridFinance 0.3.2_
+_Last updated: 13 December 2026 · applies to GridFinance 0.3.2_
 
 GridFinance is a local-first desktop budgeting tool. It does not operate a server, an
 account system, analytics or telemetry. The developer receives no ledger, statement or
@@ -22,12 +22,21 @@ wheel install. The About panel shows the exact path. If that path is inside OneD
 Dropbox or Google Drive, the app warns you: that service may upload the database,
 statements and exports.
 
+**The ledger is not encrypted at rest.** `store.db`, `statements/`, `exports/` and
+`profile.md` are ordinary files that anything running as you — or anyone with the disk —
+can read. Only `secrets.json` (API keys and the PIN hash) is encrypted. If the device may
+be lost, stolen or shared, turn on the operating system's full-disk encryption: BitLocker
+on Windows, FileVault on macOS, or LUKS on Linux. Keep the data folder out of shared or
+cloud-synced locations when the ledger is sensitive; the app warns but does not move it.
+
 ## The desktop window
 
 GridFinance renders its interface in a native window using Microsoft Edge WebView2. The
 web engine is a Microsoft component and Microsoft's terms and privacy statement apply to
 it; GridFinance does not enable web analytics or remote content. The UI and API are served
-from loopback on this computer, and the app's token is kept in the window's session only.
+from loopback on this computer. The app's per-launch token is handed directly to the window
+and kept in the window's session only; it is not written to the log or printed. The launch
+log records the port and data folder, never the token.
 
 ## External AI providers
 
@@ -92,6 +101,11 @@ automatically** in Settings → About, which also has a manual **Check now**.
   local; block outbound traffic for the executable if you want a hard guarantee.
 - **PIN and bridges:** the assistant and read APIs only run when you start them, require a
   PIN, and lock after repeated failures.
+- **Inbox:** files dropped into `statements/inbox` are listed but not imported until you
+  approve them (Scan now in Settings or the Import panel). Automatic import is off by
+  default; turn it on only if you trust everything that can write to that folder.
+- **Profile:** if `profile.md` changes outside the app, the assistant ignores it until you
+  open it in Settings → Assistant → Edit profile and save (approve) it.
 
 ## Security
 
@@ -101,6 +115,12 @@ hashed with PBKDF2. The web UI is only usable from the launch URL, which carries
 per-launch token. On macOS/Linux development installs, secrets use a clearly marked
 `plain:` fallback because no platform key store is bound; do not use that mode for real
 credentials.
+
+The optional assistant and read bridges serve only on loopback and protect requests with
+the PIN. That PIN crosses loopback as an ordinary HTTP header with no TLS challenge: the
+transport is accepted as local-only, and sniffing it requires code already running on this
+machine with elevated access. Keep the bridges on loopback, use a PIN you do not reuse
+elsewhere, and stop a bridge when you are not using it.
 
 Back up `data/` if you care about the ledger. The developer cannot recover a lost,
 corrupted or encrypted-away data folder.

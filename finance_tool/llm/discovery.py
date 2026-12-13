@@ -24,6 +24,13 @@ def _get(url: str, headers: dict[str, str], opener: Opener | None,
             raw = opener(url, headers)
         else:
             with urlopen(Request(url, headers=headers), timeout=timeout) as response:
+                # urllib follows redirects. Refuse a final URL that is not the secure
+                # endpoint we validated, so a redirect cannot leak the key in clear.
+                from finance_tool.llm.factory import redirect_problem
+
+                problem = redirect_problem(response.geturl(), url)
+                if problem:
+                    raise LLMError(problem)
                 raw = response.read()
     except HTTPError as exc:
         detail = ""

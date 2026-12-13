@@ -22,8 +22,16 @@ class OpenAIProvider:
         import openai
 
         self._openai = openai
+        from finance_tool.llm.factory import safe_http_client
+
+        client_kwargs: dict = {}
+        http_client = safe_http_client()
+        if http_client is not None:
+            # Never follow a redirect: a validated HTTPS endpoint must not be able to
+            # 307/308 the API key and snapshot to a plaintext URL.
+            client_kwargs["http_client"] = http_client
         self._client = openai.OpenAI(api_key=api_key or "not-needed",
-                                     base_url=base_url or None)
+                                     base_url=base_url or None, **client_kwargs)
         self._model = model
         self._base_url = base_url or ""
         self.name = label

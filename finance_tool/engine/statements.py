@@ -17,6 +17,8 @@ import base64
 import binascii
 import io
 import re
+import threading
+import time
 import xml.etree.ElementTree as ET
 from dataclasses import replace
 from datetime import date
@@ -528,6 +530,39 @@ def _lines_to_transactions(page_text: str) -> list[RawTxn]:
     return out
 
 
+# A statement PDF is untrusted input and pdfplumber can spend unbounded time and memory on
+# a crafted file. Cap the work well above any real statement.
+PDF_MAX_PAGES = 200
+PDF_MAX_TEXT_CHARS = 8_000_000
+PDF_TIME_BUDGET = 30.0
+
+
+def _bounded_call(func, deadline: float):
+    """Run ``func`` but stop waiting once ``deadline`` (monotonic) passes.
+
+    pdfplumber can spend unbounded time inside a single page's extraction, so checking
+    the clock only *between* pages is not a real budget. Running each page operation on
+    a daemon worker lets the parser abandon a hostile page and return what it has.
+    Returns ``(completed, value)``; re-raises an exception from the worker if it failed.
+    """
+    result: dict = {}
+
+    def run() -> None:
+        try:
+            result["value"] = func()
+        except BaseException as exc:  # reported to the caller below
+            result["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(max(0.0, deadline - time.monotonic()))
+    if worker.is_alive():
+        return False, None
+    if "error" in result:
+        raise result["error"]
+    return True, result.get("value")
+
+
 def parse_pdf(data: bytes, *, source: str = "pdf") -> ParseResult:
     """A PDF statement as normalised rows, tables first and text lines as the fallback."""
     try:
@@ -542,12 +577,47 @@ def parse_pdf(data: bytes, *, source: str = "pdf") -> ParseResult:
     rows: list[RawTxn] = []
     chunks: list[str] = []
     warnings: list[str] = []
+    started = time.monotonic()
+    # One wall-clock deadline and one character budget for the whole document, not a
+    # fresh allowance per page.
+    deadline = started + PDF_TIME_BUDGET
+    text_chars = 0
     try:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
-            warnings.append(f"read {len(pdf.pages)} page(s)")
-            for page in pdf.pages:
-                chunks.append(page.extract_text() or "")
-                for table in page.extract_tables() or []:
+            total = len(pdf.pages)
+            if total > PDF_MAX_PAGES:
+                warnings.append(f"read the first {PDF_MAX_PAGES} of {total} page(s)")
+            else:
+                warnings.append(f"read {total} page(s)")
+            for index, page in enumerate(pdf.pages):
+                if index >= PDF_MAX_PAGES:
+                    break
+                if time.monotonic() >= deadline or text_chars >= PDF_MAX_TEXT_CHARS:
+                    warnings.append("the PDF exceeded its total time or text budget; the "
+                                    "remaining pages were skipped")
+                    break
+                completed, text = _bounded_call(page.extract_text, deadline)
+                if not completed:
+                    warnings.append("the PDF took too long; the remaining pages were "
+                                    "skipped")
+                    break
+                text = text or ""
+                remaining = PDF_MAX_TEXT_CHARS - text_chars
+                if len(text) > remaining:
+                    # Truncate rather than let one page blow the whole-document cap.
+                    chunks.append(text[:remaining])
+                    text_chars = PDF_MAX_TEXT_CHARS
+                    warnings.append("the PDF has too much text; the remaining pages were "
+                                    "skipped")
+                    break
+                text_chars += len(text)
+                chunks.append(text)
+                completed, tables = _bounded_call(page.extract_tables, deadline)
+                if not completed:
+                    warnings.append("the PDF took too long; the remaining pages were "
+                                    "skipped")
+                    break
+                for table in tables or []:
                     table_rows = [[(cell or "") for cell in row] for row in table]
                     rows.extend(_rows_to_transactions(table_rows))
     except Exception as exc:  # pdfminer raises several unrelated exception types

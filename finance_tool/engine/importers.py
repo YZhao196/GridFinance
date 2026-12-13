@@ -1068,6 +1068,9 @@ def build_transaction(
         import_id=import_id,
         category_source=category_source,
         category_confidence=confidence,
+        # Every row through this pipeline came from a file, a feed or a sheet, all of
+        # which are attacker-influenceable text. The assistant treats those as untrusted.
+        provenance="imported",
     )
 
 

@@ -73,8 +73,11 @@ function useInboxPoll() {
     if (!boot.value) return;
     const t = setInterval(async () => {
       try {
-        const r = await api.post<{ files: { status: string; text: string }[] }>("/api/import/scan");
-        if (r.files.length) { await refresh(); toast(`Inbox: ${r.files.length} file${r.files.length === 1 ? "" : "s"} read`); }
+        // The poll only reports. Importing needs a person (or the auto-import setting),
+        // because the inbox can be written by a cloud-sync client.
+        const r = await api.post<{ files: { status: string; text: string }[]; pending?: number; approved?: boolean }>("/api/import/scan");
+        if (r.approved && r.files.length) { await refresh(); toast(`Inbox: ${r.files.length} file${r.files.length === 1 ? "" : "s"} read`); }
+        else if (r.pending) { toast(`Inbox: ${r.pending} file${r.pending === 1 ? "" : "s"} waiting — open Import to approve`); }
       } catch { /* a failed background scan is retried next time; the user's import dialog reports errors */ }
     }, Math.max(1, minutes) * 60_000);
     return () => clearInterval(t);

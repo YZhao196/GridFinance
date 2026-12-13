@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
 import shutil
@@ -336,8 +337,9 @@ def plan(afm_db: Path, *, allow_live: bool = False) -> tuple[
                 category_source=str(row["category_source"] or ""),
                 category_confidence=row["category_confidence"],
                 needs_review=_bool(row["needs_review"]),
-                import_id=import_map.get(int(row["import_id"]))
-                          if row["import_id"] is not None else None,
+                import_id=(import_map.get(int(row["import_id"]))
+                           if row["import_id"] is not None else None),
+                provenance="imported",
                 status=str(row["status"] or "posted"),
                 value_date=value_date,
                 currency=str(row["currency"] or ""),
@@ -658,6 +660,12 @@ def migrate(afm_db: Path, data_dir: Path, *, force: bool = False,
             shutil.copy2(profile, target_profile)
         except OSError as exc:
             raise MigrationError(f"could not copy the profile: {exc}") from exc
+    if target_profile.exists():
+        # The migration is an in-app write, so the copied profile is approved: record its
+        # hash or the assistant would refuse to trust it as an outside change. Hash the
+        # decoded text so it matches the editor's digest on every platform.
+        text = target_profile.read_text(encoding="utf-8")
+        settings.profile_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
     try:
         store = Store(doc=document, settings=settings, data_dir=destination)

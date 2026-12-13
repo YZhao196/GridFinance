@@ -134,12 +134,14 @@ export interface Settings {
   feed_provider: string;
   feed_include_pending: boolean;
   inbox_poll_minutes: number;
+  inbox_auto_import: boolean;
   feed_poll_minutes: number;
   sheets_enabled: boolean;
   sheets_url: string;
   feed_last_sync: string;
   update_checks: boolean;
   update_dismissed: string;
+  ai_sql: boolean;
   onboarded: boolean;
 }
 export interface Bootstrap {
@@ -162,6 +164,7 @@ export interface Bootstrap {
   read_only: boolean;
   data_dir: string;
   data_warning: string;
+  profile_external_change: boolean;
   afm_found: boolean;
   version: number;
 }

@@ -43,6 +43,7 @@ from finance_tool.store.entities import (
     Item,
     Note,
     Person,
+    Proposal,
     ReviewItem,
     Rule,
     Settings,
@@ -71,6 +72,7 @@ TABLES: dict[str, tuple[Any, str]] = {
     "notes": (Note, "id"),
     "audit": (AuditEntry, "id"),
     "custom_tiles": (CustomTile, "id"),
+    "proposals": (Proposal, "id"),
 }
 
 SETTINGS_TABLE = "settings"

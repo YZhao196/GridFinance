@@ -548,21 +548,30 @@ def test_classify_without_a_provider_says_what_settings_needs(server):
     assert status == 503 and payload["error"]
 
 
-def test_migration_dry_run_then_real_run_from_an_afm_database(tmp_path):
+def test_migration_dry_run_then_real_run_from_an_afm_database(tmp_path, monkeypatch):
     from test_migrate_afm import _afm_db
+    monkeypatch.setenv("GRIDFINANCE_MIGRATE_DIR", str(tmp_path))
     source = _afm_db(tmp_path / "afm")
     dest = tmp_path / "gf"
     srv = webapp.Server(dest, port=0, today=TODAY)
     try:
+        ok(srv, "POST", "/api/pin", {"pin": "12345678"})
         dry = ok(srv, "POST", "/api/migrate", {"path": str(source), "dry_run": True})
         assert dry["balanced"] and "dry run" in dry["text"]
         assert ok(srv, "GET", "/api/bootstrap")["has_data"] is False, "a dry run writes nothing"
-        real = ok(srv, "POST", "/api/migrate", {"path": str(source), "dry_run": False})
+        # A real migration replaces the store, so it needs the PIN again.
+        assert call(srv, "POST", "/api/migrate",
+                    {"path": str(source), "dry_run": False})[0] == 403
+        real = ok(srv, "POST", "/api/migrate",
+                  {"path": str(source), "dry_run": False, "pin": "12345678"})
         assert real["balanced"]
         after = ok(srv, "GET", "/api/bootstrap")
         assert after["has_data"] is True and after["canvases"], "the store reopens and keeps a Dashboard"
         status, payload = call(srv, "POST", "/api/migrate", {"path": str(tmp_path / "missing.db"), "dry_run": True})
-        assert status == 400 and "no AI Finance Manager" in payload["error"]
+        # A migration error no longer echoes internals; the UI gets a stable message and
+        # the path/SQLite detail goes to the log (R-09).
+        assert status == 400 and "migration could not be completed" in payload["error"].lower()
+        assert str(tmp_path) not in payload["error"]
     finally:
         srv.close()
 

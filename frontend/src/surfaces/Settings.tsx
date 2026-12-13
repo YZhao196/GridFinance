@@ -185,6 +185,8 @@ function Assistant() {
       <Field label={`Review threshold: ${Math.round(s.review_threshold * 100)}%`} help="Suggestions below this confidence go to Pending.">
         <input type="range" min="0" max="100" step="1" value={Math.round(s.review_threshold * 100)} aria-label="Review threshold" onChange={(e) => patch({ review_threshold: Number((e.target as HTMLInputElement).value) / 100 })} />
       </Field>
+      <Toggle label="Allow full SQL queries" checked={s.ai_sql} onChange={(v) => patch({ ai_sql: v })} />
+      <div class="label">Off by default for external providers: without it the assistant can read tiles and search, but cannot run an unrestricted SELECT across the whole ledger. Ollama and loopback endpoints can always use it.</div>
       <div><Button onClick={() => openPop("profile", {})}>Edit profile</Button></div>
     </>
   );
@@ -215,7 +217,9 @@ function Data() {
     <>
       <h3>Data</h3>
       <div class="card"><b>Statement inbox</b><Cmd c={`${b.data_dir}\\statements\\inbox`} /><div class="label">Checked every {b.settings.inbox_poll_minutes} minutes.</div>
-        <div class="row"><Button small onClick={async () => { try { const r: any = await api.post("/api/import/scan"); await refresh(); setScan(r.files.length ? r.files.map((f: any) => f.text).join("; ") : "Nothing waiting in the inbox."); } catch (e) { setScan(errorText(e)); } }}>Scan now</Button><Button small onClick={() => openPop("import", { tab: "history" })}>Import history</Button></div>{scan && <div class="label">{scan}</div>}</div>
+        <div class="row"><Button small onClick={async () => { try { const r: any = await api.post("/api/import/scan", { approve: true }); await refresh(); setScan(r.files.length ? r.files.map((f: any) => f.text).join("; ") : "Nothing waiting in the inbox."); } catch (e) { setScan(errorText(e)); } }}>Scan now</Button><Button small onClick={() => openPop("import", { tab: "history" })}>Import history</Button></div>{scan && <div class="label">{scan}</div>}</div>
+      <Toggle label="Import new inbox files automatically" checked={b.settings.inbox_auto_import} onChange={(v) => patch({ inbox_auto_import: v })} />
+      <div class="label">Off by default. The inbox can be written by a cloud-sync or backup client, so a file appearing there is not the same as you asking for it.</div>
       <div class="row" style={{ flexWrap: "wrap" }}><Button onClick={() => openPop("export", {})}>Export all</Button><Button onClick={async () => { try { const r = await api.post<{ file: string }>("/api/export-json"); toast(`Exported to ${r.file}`); } catch (e) { toast(errorText(e)); } }}>Export JSON</Button><Button onClick={() => openPop("sql", {})}>Open SQL console</Button><Button onClick={() => openPop("migrate", {})}>Migrate from AFM</Button></div>
       <div class="row"><h3 class="grow">Backups and revisions</h3><Button small onClick={async () => { try { const r = await api.post<{ rows: any[] }>("/api/revisions", { reason: "manual" }); setRevs(r.rows); toast("Revision saved"); } catch (e) { toast(errorText(e)); } }}>Take a revision</Button></div>
       {revs === null ? <Busy>Loading</Busy> : revs.length === 0 ? <div class="muted">No revisions yet. One is taken before risky changes.</div> : revs.slice(0, 12).map((r) => (

@@ -58,7 +58,8 @@ def create_server(store: Store | None = None, *, today: date | None = None,
                     payload = json.loads(result)
                 except ValueError:
                     payload = {}
-                if payload.get("ok"):
+                if payload.get("ok") or payload.get("pending_approval"):
+                    # A queued proposal is durable too; a restart must not lose it.
                     target.save()
             return result
         except Exception as exc:

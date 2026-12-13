@@ -32,7 +32,14 @@ class AnthropicProvider:
         import anthropic
 
         self._anthropic = anthropic
-        self._client = anthropic.Anthropic(api_key=api_key)
+        from finance_tool.llm.factory import safe_http_client
+
+        client_kwargs: dict[str, Any] = {}
+        http_client = safe_http_client()
+        if http_client is not None:
+            # A redirected request could downgrade an HTTPS endpoint to plaintext.
+            client_kwargs["http_client"] = http_client
+        self._client = anthropic.Anthropic(api_key=api_key, **client_kwargs)
         self._model = model
         self._effort = effort
 

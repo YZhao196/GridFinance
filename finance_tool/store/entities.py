@@ -154,6 +154,11 @@ class Transaction:
     # user, detected. Absence of a source means the row predates provenance.
     category_source: str = ""
     category_confidence: float | None = None
+    # Where the row itself came from. ``imported`` marks a bank/statement/feed row whose
+    # description is attacker-influenceable text; ``user`` marks a row a person typed in
+    # the app. Empty means "written before this field existed" and is inferred from
+    # ``source``/``import_id`` (see assistant.tools).
+    provenance: str = ""
     needs_review: bool = False
     import_id: str | None = None
     status: str = "posted"
@@ -412,6 +417,28 @@ class CustomTile:
 
 
 @dataclass
+class Proposal:
+    """An assistant write waiting for approval under Ask first (§24).
+
+    Persisted rather than held in memory: a proposal that vanishes on restart pushes the
+    user toward Auto just to make changes stick. Storing it in the ledger means it is
+    backed up and visible in every window.
+    """
+
+    id: str
+    tool: str = ""
+    args: dict[str, Any] = field(default_factory=dict)
+    at: datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return encode(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "Proposal":
+        return decode_dataclass(cls, data)
+
+
+@dataclass
 class PlacedWidget:
     """One tile's position and configuration on a canvas (§26)."""
 
@@ -463,6 +490,7 @@ class StoreDocument:
     notes: list[Note] = field(default_factory=list)
     audit: list[AuditEntry] = field(default_factory=list)
     custom_tiles: list[CustomTile] = field(default_factory=list)
+    proposals: list[Proposal] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return encode(self)
@@ -511,6 +539,15 @@ class Settings:
     sheets_url: str = ""
     sheets_hash: str = ""            # the last CSV's hash, so an unchanged sheet is a no-op
     feed_last_sync: str = ""
+    # The watch folder imports only when the user approves it. A cloud-synced inbox is a
+    # write channel into the ledger, so auto-import is opt-in.
+    inbox_auto_import: bool = False
+    # A remote provider may only run the full read-only SQL tool when this is explicitly
+    # enabled; otherwise ``query_sql`` is local-provider-only.
+    ai_sql: bool = False
+    # The SHA-256 of profile.md as last written by this app. A mismatch means the file was
+    # changed outside GridFinance and must be reviewed before the assistant trusts it.
+    profile_hash: str = ""
     onboarded: bool = False
     # Canvas layouts were stored in twelve columns; the square dot grid needs a one-time
     # doubling of every horizontal coordinate. Set once that migration has run.

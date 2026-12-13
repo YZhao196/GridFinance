@@ -65,7 +65,7 @@ export function ImportPop({ pop }: { pop: Pop }) {
   };
   const doScan = async () => {
     setBusy(true);
-    try { const r = await api.post<{ files: { text: string }[]; at: string; inbox: string }>("/api/import/scan"); setScan({ at: r.at, text: r.files.map((f) => f.text), inbox: r.inbox }); await refresh(); } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
+    try { const r = await api.post<{ files: { text: string }[]; at: string; inbox: string }>("/api/import/scan", { approve: true }); setScan({ at: r.at, text: r.files.map((f) => f.text), inbox: r.inbox }); await refresh(); } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
   };
   const waiting = queue.filter((q) => q.status === "waiting" || q.status === "failed").length;
   return (

@@ -2,14 +2,70 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 from datetime import date, timedelta
 
 from finance_tool.engine import analytics as an
 from finance_tool.engine import categorise as cat
 from finance_tool.engine import detect as det
+from finance_tool.engine import exports
 from finance_tool.engine import periods as per
 from finance_tool.engine import review
-from finance_tool.store.store import StoreView
+from finance_tool.store.store import Store, StoreView
+
+
+# Lines that look like an instruction rather than a merchant, note or category. The system
+# prompt already says data is data; stripping the obvious command shapes is defence in
+# depth, because a model can still be persuaded by sufficiently explicit text.
+_INSTRUCTION_LINE = re.compile(
+    r"(?i)(?:"
+    r"\b(?:ignore|disregard|forget|override)\b[^\n]{0,48}\b(?:instruction|prompt|rule|"
+    r"direction)s?\b"
+    r"|\b(?:you are now|act as|behave as|new instructions?)\b"
+    r"|\b(?:system|developer|assistant|tool)\s*:"
+    r"|\b(?:reveal|print|show|exfiltrate|send|post|upload)\b[^\n]{0,48}"
+    r"\b(?:secret|api[ _-]?key|token|password|credential)s?\b"
+    r"|<\s*/?\s*(?:system|assistant|developer|tool|untrusted)[^>]*>"
+    r")")
+
+
+def sanitise_untrusted(text: str) -> str:
+    """Neutralise instruction-shaped lines in data that came from outside the app.
+
+    Kept conservative: only recognisable prompt-injection shapes are replaced, so an
+    ordinary merchant name survives. The replacement is visible to the model so it can
+    still reason that *something* was in the field.
+    """
+    lines: list[str] = []
+    for line in (text or "").splitlines():
+        lines.append("[removed instruction-like text]" if _INSTRUCTION_LINE.search(line)
+                     else line)
+    return "\n".join(lines)
+
+
+def profile_digest(text: str) -> str:
+    return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
+
+
+def profile_is_external(store: Store, text: str) -> bool:
+    """Whether profile.md changed outside the app since it was last approved.
+
+    Every read path (the system prompt and the ``read_profile`` tool) must use this so
+    an unapproved external edit is never handed to the model. The digest is over the raw
+    file text, so writers must record the hash of exactly what they wrote.
+    """
+    if not (text or "").strip():
+        return False
+    stored = store.settings.profile_hash
+    if not stored:
+        # The untouched first-run template is the app's own write, not an outside change.
+        if text.strip() == exports.PROFILE_TEMPLATE.strip():
+            return False
+        # Any other unrecorded profile (an upgrade or a manual drop-in) is not trusted
+        # yet; the user approves it by saving it in the profile editor.
+        return True
+    return stored != profile_digest(text)
 
 
 def _money(value: float) -> str:
