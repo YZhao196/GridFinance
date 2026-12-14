@@ -90,10 +90,12 @@ if (-not $SkipSign) {
 $stable = Join-Path $root "dist\GridFinance-setup.exe"
 Copy-Item -LiteralPath $installer.FullName -Destination $stable -Force
 
-$hashTargets = @($signFiles[0], $stable)
+# Only the downloadable installer is listed, matching the other release assets. The macOS
+# workflow appends the DMG's line when the tag is pushed.
+$hashTargets = @($stable)
 $lines = foreach ($file in $hashTargets) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
-    "{0}  {1}" -f $hash, (Split-Path $file -Leaf)
+    "{0}  {1}" -f $hash.ToLower(), (Split-Path $file -Leaf)
 }
 Set-Content -Path (Join-Path $root "dist\SHA256SUMS.txt") -Value $lines
 
