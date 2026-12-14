@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 — 2026-12-14
 
 - **macOS app and installer.** `scripts/build_macos.sh` builds a self-contained
   `GridFinance.app` (Python, the frontend, PDF import, the AI SDKs and the MCP SDK) and a
@@ -8,8 +8,8 @@
   when `MACOS_SIGN_IDENTITY` / `MACOS_NOTARY_PROFILE` are set. A frozen macOS build keeps
   its data in `~/Library/Application Support/GridFinance`, not inside the bundle, and
   stores credentials in the login Keychain. `.github/workflows/macos.yml` runs the backend
-  suite on macOS and builds the DMG. The packaged window uses WKWebView; the Windows build
-  is unchanged.
+  suite on macOS and builds the DMG. The packaged window uses WKWebView on macOS and
+  WebView2 on Windows.
 - **Layout sync over Tailscale.** Settings → Devices syncs canvases — tile positions,
   sizes, per-tile configuration — between devices on the same tailnet. The listener binds
   only the device's Tailscale address, requires a shared key stored encrypted, and has no

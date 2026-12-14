@@ -116,7 +116,9 @@ class _TextTransport:
 
 
 def test_the_update_route_returns_the_check(server, monkeypatch):
-    expected = updates.UpdateInfo(True, "0.3.2", latest="0.4.0", tag="v0.4.0",
+    from finance_tool import __version__
+
+    expected = updates.UpdateInfo(True, __version__, latest="0.4.0", tag="v0.4.0",
                                   url=TAG_URL, download_url=ASSET_URL)
     seen: list[str] = []
 
@@ -131,4 +133,4 @@ def test_the_update_route_returns_the_check(server, monkeypatch):
     assert out["available"] is True
     assert out["latest"] == "0.4.0"
     assert out["url"] == TAG_URL
-    assert seen == ["0.3.2"]
+    assert seen == [__version__]
