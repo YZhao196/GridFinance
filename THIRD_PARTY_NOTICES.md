@@ -18,9 +18,11 @@ app; those files are part of this notice.
 | [Inter](https://rsms.me/inter/) | SIL Open Font License 1.1 | Copyright © 2016 The Inter Project Authors — `licenses/OFL-Inter.txt` |
 | [IBM Carbon icons](https://github.com/carbon-design-system/carbon/tree/main/packages/icons) | Apache License 2.0 | Copyright IBM Corp. The icon files were modified for this application: paths are normalised to a 32 × 32 view box and rendered through CSS masks. — `licenses/Apache-2.0.txt` |
 | [pywebview](https://pywebview.flowrl.com/) | BSD 3-Clause | Copyright © 2014-2017 Roman Sirokov — `licenses/BSD-3-pywebview.txt` |
-| [pythonnet](https://pythonnet.github.io/) | MIT | `licenses/MIT-pythonnet.txt` |
-| [clr-loader](https://github.com/pythonnet/clr-loader) | MIT | `licenses/MIT-clr-loader.txt` |
+| [pythonnet](https://pythonnet.github.io/) | MIT | Windows only — `licenses/MIT-pythonnet.txt` |
+| [clr-loader](https://github.com/pythonnet/clr-loader) | MIT | Windows only — `licenses/MIT-clr-loader.txt` |
+| [pyobjc](https://pyobjc.readthedocs.io/) | MIT | macOS only, installed as pywebview's Cocoa bridge; its `*.dist-info/licenses` file is included in the app. |
 | Microsoft Edge WebView2 | Microsoft software licence | The runtime is part of Windows or installed separately by Microsoft; GridFinance does not redistribute it. Microsoft's terms apply. |
+| WKWebView / WebKit | Apple system framework | Part of macOS; GridFinance does not redistribute it. Apple's terms apply. |
 
 ## Packaged runtime
 

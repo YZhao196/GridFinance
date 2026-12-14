@@ -772,6 +772,7 @@ point so the builder never has to guess how a control is wired.
 | **Assistant** | Provider, model, effort, base URL, key (masked) with *Test key*, status line, *Allow ledger edits* toggle, review threshold (0–100%), *Edit profile*. With **Ollama**, the key fields are hidden, a *List models* action reads `/api/tags`, and a base URL with or without `/v1` is accepted. | `llm.factory.resolve/provider_status/test_key/list_models`, `Settings.ai_*` |
 | **Categorisation** | *Classify pending now* (needs a provider), *Find transfers* (§11.5), rule count with a link to Records, transfer-detection explanation. | `engine.classify`, `engine.transfers` |
 | **Data** | Inbox path and interval, *Scan now*, *Export all*, exports folder, *Import history*, backups/revisions, *Export JSON*, *Migrate from AFM* (§11.9). | `intake`, `exports`, `store.revisions/restore/export_json`, `migrate_afm` |
+| **Devices** | Tailscale state with the install/connect explanation, *Sync layouts on this tailnet*, listen port and address, device name, *Show key* / *Rotate key* with copy, *Use another device's key*, the tailnet peer list with each peer's *Sync*, *Sync with every device*, and the last result. The key is write-only until *Show key* is pressed; it is never part of bootstrap. | `layout_sync`, `Settings.layout_sync_*`, `Secrets.layout_sync` |
 | **Integrations** | HTTP API endpoint and copyable start command, PIN state, MCP copyable command. No keys. | `httpapi`, `mcp_server`, `Secrets.app_pin_hash` |
 | **Security** | Secrets present (names only, never values), *Clear all secrets* with confirmation, PIN set/change/remove. | `Secrets` |
 | **About** | Version, data directory (copyable), the documents. | `paths` |
@@ -977,6 +978,9 @@ Settings → Data.
 | Tile position and config | `Canvas.widgets` | Yes |
 | Tile account and period | that tile's `config` | Yes |
 | Canvas selection/filter | tile `config.selected` in memory | No — cleared on canvas switch and restart |
+| Layout sync enabled, port, address, device name | `Settings.layout_sync_*` | Yes |
+| Layout sync key | `Secrets.layout_sync`; shown only on demand | Yes, encrypted |
+| Tailscale state, peer list, last sync result | `bootstrap.layout`, `Settings.layout_sync_last` | Peers are live; last result persists |
 | Palette query, SQL history, import queue | UI memory | No |
 | Scroll positions | UI memory | No |
 
@@ -1006,6 +1010,7 @@ started it shows the sentence inline and leaves its input intact.
 | Exports/profile | `exports.export_all`, `ensure_profile`; `paths.PROFILE_PATH` |
 | SQL | `query.run_query`, `query.SCHEMA_DOC` |
 | Integrations | `httpapi.hash_pin`, `Secrets.app_pin_hash`; command strings for `httpapi`/`assistant_api`/`mcp_server` |
+| Devices / layout sync | `layout_sync.tailscale_status`, `/api/layout`, `/api/layout/key`, `/api/layout/sync`, `layout_sync.merge` |
 | Migration | `migrate_afm.migrate(dry_run=…)` |
 | Settings | `Store.save_settings`, `Secrets` (write-only fields) |
 

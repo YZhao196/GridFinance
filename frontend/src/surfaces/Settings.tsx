@@ -6,7 +6,7 @@ import { longDate, money, when } from "../format";
 import { boot, errorText, openPop, refresh, run, settingsSection, toast } from "../state";
 import { checkForUpdate, checking, openUpdate, update, updateError } from "../updates";
 
-const SECTIONS = ["General", "Accounts", "Feeds", "Assistant", "Categorisation", "Data", "Integrations", "Security", "About"] as const;
+const SECTIONS = ["General", "Accounts", "Feeds", "Assistant", "Categorisation", "Data", "Devices", "Integrations", "Security", "About"] as const;
 const patch = (body: Record<string, any>, msg = "Saved") => run(() => api.patch("/api/settings", body), msg);
 const copy = (t: string) => navigator.clipboard?.writeText(t).then(() => toast("Copied"));
 const Cmd = ({ c }: { c: string }) => <div class="row"><code class="mono grow ell">{c}</code><Button small onClick={() => copy(c)}>Copy</Button></div>;
@@ -20,7 +20,7 @@ export function SettingsPage() {
         <nav aria-label="Settings sections">{SECTIONS.map((s) => <button key={s} class={sec === s ? "on" : ""} onClick={() => setSec(s)}>{s}</button>)}</nav>
         <div class="pane">
           {sec === "General" && <General />}{sec === "Accounts" && <Accounts />}{sec === "Feeds" && <Feeds />}{sec === "Assistant" && <Assistant />}
-          {sec === "Categorisation" && <Categorisation />}{sec === "Data" && <Data />}{sec === "Integrations" && <Integrations />}{sec === "Security" && <Security />}{sec === "About" && <About />}
+          {sec === "Categorisation" && <Categorisation />}{sec === "Data" && <Data />}{sec === "Devices" && <Devices />}{sec === "Integrations" && <Integrations />}{sec === "Security" && <Security />}{sec === "About" && <About />}
         </div>
       </div>
     </div>
@@ -230,6 +230,68 @@ function Data() {
   );
 }
 
+function Devices() {
+  const l = boot.value!.layout;
+  const ts = l.tailscale;
+  const [key, setKey] = useState<string | null>(null);
+  const [paste, setPaste] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<string | null>(null);
+  const setLayout = (body: Record<string, any>, msg = "Saved") => run(() => api.post("/api/layout", body), msg);
+  const sync = async (host?: string) => {
+    setBusy(true);
+    try { const r = await api.post<{ text: string }>("/api/layout/sync", host ? { host } : {}); setResult(r.text); await refresh(); }
+    catch (e) { setResult(errorText(e)); }
+    finally { setBusy(false); }
+  };
+  return (
+    <>
+      <h3>Devices</h3>
+      <div class="sec">Sync canvas layouts — tile positions, sizes and per-tile settings — between your own devices over Tailscale. The ledger, statements, AI keys and credentials stay on this computer; only the layout crosses the tailnet.</div>
+      <div class="card">
+        <b>Tailscale</b>
+        {!ts.installed
+          ? <Banner kind="warn">Tailscale is not installed. Install it from tailscale.com/download and sign in on every device you want to sync.</Banner>
+          : !ts.running
+            ? <Banner kind="warn">{ts.error || "Tailscale is installed but not connected. Open it and sign in."}</Banner>
+            : <div class="label">Connected as {ts.name} · {ts.ip}</div>}
+      </div>
+      <Toggle label="Sync layouts on this tailnet" checked={l.enabled} onChange={(v) => setLayout({ enabled: v }, v ? "Layout sync is on" : "Layout sync is off")} />
+      {l.enabled && l.address && <div class="label">Listening on {l.address}. Every device uses the same port and sync key.</div>}
+      {l.error && <Banner kind="err">{l.error}</Banner>}
+      <Field label="Port" help="The same port on every device. The default is 8767."><CommitInput type="number" value={String(l.port)} onCommit={(v) => setLayout({ port: Number(v) || l.port })} /></Field>
+      <Field label="Listen address" help="Leave empty to use this device's Tailscale address. Only a Tailscale address or loopback is accepted, so the listener cannot reach a home network or the internet."><CommitInput value={l.host} placeholder={ts.ip || "100.x.y.z"} onCommit={(v) => setLayout({ host: v.trim() })} /></Field>
+      <Field label="Device name" help="How this device appears on the others."><CommitInput value={l.device.name} onCommit={(v) => setLayout({ device_name: v.trim() })} /></Field>
+
+      <div style={{ borderTop: "1px solid var(--border-tile)", paddingTop: 16 }}><h3>Pairing</h3></div>
+      <div class="sec">Turn sync on here, copy this device's key, then paste it on the other device. Both devices must hold the same key; rotating it unpairs every device until you paste the new key.</div>
+      {l.key_present
+        ? <div class="row"><Button small onClick={async () => { try { setKey(key ? null : (await api.get<{ key: string }>("/api/layout/key")).key); } catch (e) { toast(errorText(e)); } }}>{key ? "Hide key" : "Show key"}</Button>
+          <Button small kind="ghost" onClick={() => ask("Rotate the sync key?", "Every other device must be paired with the new key before it can sync again.", "Rotate key", async () => { try { const r = await api.post<{ key: string }>("/api/layout/key/rotate"); setKey(r.key); await refresh(); toast("Key rotated"); } catch (e) { toast(errorText(e)); } }, true)}>Rotate key</Button></div>
+        : <div class="row"><Button small onClick={async () => { try { setKey((await api.get<{ key: string }>("/api/layout/key")).key); await refresh(); } catch (e) { toast(errorText(e)); } }}>Generate key</Button></div>}
+      {key && <Cmd c={key} />}
+      <Field label="Use another device's key" help="Paste the key shown on the first device. It is stored encrypted like every other credential.">
+        <div class="row"><input class="inp mono grow" type="password" autoComplete="off" value={paste} placeholder="Paste a key" onInput={(e) => setPaste((e.target as HTMLInputElement).value)} />
+          <Button small disabled={!paste.trim()} onClick={async () => { setPaste(""); await setLayout({ key: paste.trim(), enabled: true }, "Paired"); }}>Pair</Button></div>
+      </Field>
+
+      <div style={{ borderTop: "1px solid var(--border-tile)", paddingTop: 16 }}><h3>Devices on this tailnet</h3></div>
+      {ts.peers.length === 0
+        ? <div class="muted">No other Tailscale devices are visible. Start Tailscale on the other device and refresh.</div>
+        : ts.peers.map((p) => (
+          <div class="card" key={p.id} style={{ flexDirection: "row", alignItems: "center" }}>
+            <div class="grow"><b>{p.name}</b> <span class="label">{p.os} · {p.ip} · {p.online ? "online" : "offline"}</span></div>
+            <Button small disabled={!l.enabled || !p.online || busy} onClick={() => sync(p.ip)}>Sync</Button>
+          </div>
+        ))}
+      <div class="row"><Button disabled={!l.enabled || busy} reason="Turn on layout sync first" onClick={() => sync()}>{busy ? <Busy>Syncing</Busy> : "Sync with every device"}</Button></div>
+      <div class="label">The newer edit wins per canvas; a canvas deleted on one device stays deleted. Canvas order is local to each device.</div>
+      {result && <Banner>{result}</Banner>}
+      {l.last && <div class="label">Last sync: {l.last.replace("T", " ")}</div>}
+    </>
+  );
+}
+
 function Integrations() {
   return (
     <>
@@ -243,7 +305,7 @@ function Integrations() {
 
 function Security() {
   const secrets = boot.value!.secrets;
-  const names: Record<string, string> = { llm_anthropic: "Anthropic key", llm_openai: "OpenAI key", llm_deepseek: "DeepSeek key", llm_openrouter: "OpenRouter key", feed_redbark: "Redbark key", app_pin_hash: "PIN" };
+  const names: Record<string, string> = { llm_anthropic: "Anthropic key", llm_openai: "OpenAI key", llm_deepseek: "DeepSeek key", llm_openrouter: "OpenRouter key", feed_redbark: "Redbark key", layout_sync: "Layout sync key", app_pin_hash: "PIN" };
   const [cur, setCur] = useState(""), [pin, setPin] = useState(""), [again, setAgain] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const hasPin = secrets.app_pin_hash;

@@ -3,13 +3,14 @@
 [![CI](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml/badge.svg)](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml)
 
 A local-first personal budgeting app: a recurring plan, a reconciled ledger, and the
-dashboard that reads them. **Version 0.3.2 (beta); Windows.**
+dashboard that reads them. **Version 0.3.2 (beta); Windows and macOS.**
 
-**Run it:** the packaged Windows app opens a native WebView2 window — GridFinance is a
-desktop program, not a website. `scripts/desktop.py` starts the loopback API and embeds the
-built frontend in that window; closing it stops the server. The window is frameless: the
-topbar carries minimise, maximise and close, drags the window, and the edges resize it.
-Add `--demo` for a throwaway copy of the demo data.
+**Run it:** the packaged app opens a native window — WebView2 on Windows, WKWebView on
+macOS — and GridFinance is a desktop program, not a website. `scripts/desktop.py` starts
+the loopback API and embeds the built frontend in that window; closing it stops the
+server. The window is frameless: the topbar carries minimise, maximise and close, drags
+the window, and the edges resize it on Windows. Add `--demo` for a throwaway copy of the
+demo data.
 
 For development only, `python -m finance_tool.webapp` serves the same app at a loopback URL
 and opens your browser. The frontend is Preact + TypeScript in `frontend/`;
@@ -39,10 +40,11 @@ opened without it is refused with “not authorised”.
 ## Requirements
 
 - **Python 3.11 or newer** (3.11, 3.12 and 3.13 are tested).
-- **Windows** for the desktop app and credential encryption (DPAPI). The window uses
+- **Windows 10/11 or macOS 12 or newer** for the desktop app. The Windows window uses
   Microsoft Edge WebView2 (included with Windows 11; Windows 10 needs the Evergreen
-  runtime). On another platform, secrets use a clearly marked `plain:` development
-  fallback and are not protected; do not use it for real API keys.
+  runtime); macOS uses the system WebKit. Credentials are encrypted with DPAPI on Windows
+  and the login Keychain on macOS. On other platforms, secrets use a clearly marked
+  `plain:` development fallback and are not protected; do not use it for real API keys.
 - The core has **no third-party dependencies**. Optional extras add PDF parsing, the LLM
   SDKs and the MCP server.
 
@@ -86,6 +88,36 @@ With no certificate the build signs with a local self-signed development certifi
 (Authenticode, but not trusted by Windows on another machine); see
 [Signing](#signing) for what Windows will and will not trust.
 
+## macOS app and installer
+
+`scripts/build_macos.sh` produces `dist/GridFinance.app` and a drag-to-Applications DMG:
+
+```bash
+./scripts/build_macos.sh
+```
+
+The build needs macOS 12+, Xcode command-line tools, Python 3.11+ and Node (unless the
+committed frontend is used). It creates a build virtualenv, installs `.[all]` plus
+PyInstaller and Pillow, renders the `.icns`, builds the bundle and wraps it in
+`dist/GridFinance-<version>-macos-<arch>.dmg` with an Applications shortcut. The app keeps
+its data in `~/Library/Application Support/GridFinance`, not inside the bundle, so
+replacing the app on the next install leaves the ledger alone.
+
+With no certificate the bundle is signed ad-hoc: it runs on the Mac that built it and on
+other Macs only after the usual Gatekeeper quarantine override. For distribution, set a
+Developer ID and, optionally, notarisation credentials:
+
+```bash
+MACOS_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
+  MACOS_NOTARY_PROFILE="gridfinance" ./scripts/build_macos.sh
+```
+
+`MACOS_NOTARY_PROFILE` names a `notarytool` keychain profile created with
+`xcrun notarytool store-credentials`. The build signs with the hardened runtime, submits
+the DMG, staples the ticket and writes `dist/SHA256SUMS-macos.txt`. CI
+(`.github/workflows/macos.yml`) builds the DMG on every pull request and attaches it to a
+tagged release.
+
 ### Signing
 
 The build signs `GridFinance.exe` and the installer with Authenticode. With no certificate
@@ -123,9 +155,32 @@ to the release page and a **Later** button; Settings → About turns the check o
 manual **Check now**. Nothing is downloaded or installed automatically.
 
 Only a published Release is offered, so publishing one is the release step: tag it, update
-`__version__`, attach `GridFinance-<version>-setup.exe` and `SHA256SUMS.txt`, and older
-builds will offer it. A push to `main` alone is not an installable update and is
-deliberately not offered.
+`__version__`, attach `GridFinance-<version>-setup.exe`,
+`GridFinance-<version>-macos-<arch>.dmg` and the checksum files, and older builds will
+offer it. A push to `main` alone is not an installable update and is deliberately not
+offered.
+
+## Sync layouts with Tailscale
+
+Settings → **Devices** syncs canvas layouts between your own devices over
+[Tailscale](https://tailscale.com/download). Only the layout moves: canvas names, tile
+ids, positions, sizes and per-tile configuration such as the account filter. The ledger,
+statements, notes, AI keys and credentials never leave the computer that holds them.
+
+1. Install Tailscale on each device and sign in to the same tailnet.
+2. On the first device, turn on **Sync layouts on this tailnet**, then copy the key from
+   **Show key**. The panel shows the address it listens on (`100.x.y.z:8767`).
+3. On the second device, paste that key under **Use another device's key** and turn sync
+   on. Both devices now share the key.
+4. **Sync with every device** merges with every online GridFinance peer; a device's
+   **Sync** button syncs with that one.
+
+The listener binds only the device's own Tailscale address (or loopback for a single
+machine), so it is not reachable from the local network or the internet, and every
+request must carry the shared key. Merge is per canvas: the newer edit wins, and a canvas
+deleted on one device is not restored by a peer that still had it. Canvas *order* stays
+local to each device. Turning sync off stops the listener; the key stays encrypted on
+disk until you rotate or remove it.
 
 ## Test
 
@@ -133,25 +188,28 @@ deliberately not offered.
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,227 tests in under a minute.
+The suite is Qt-free and needs no display. It currently runs 1,319 tests in about a minute.
 CI (`.github/workflows/ci.yml`) runs it on Windows, then the frontend tests and build, and
 finally checks that the built frontend is committed and that a wheel ships a runnable app.
+`.github/workflows/macos.yml` runs the same backend suite on macOS and builds the DMG.
 
 ## Where data lives
 
-Everything is under `data/`: beside the checkout when run from source, beside the
-executable in the built app, and in `%LOCALAPPDATA%\GridFinance\data` (or the platform
-equivalent) when installed from a wheel — never inside `site-packages`, which an upgrade
-owns. Set `GRIDFINANCE_DATA_DIR` to choose another folder.
+Everything is under `data/`: beside the checkout when run from source, beside the Windows
+executable in the built app, and in the user data folder when installed from a wheel or
+built as a macOS app — `%LOCALAPPDATA%\GridFinance` on Windows and
+`~/Library/Application Support/GridFinance` on macOS, which the app owns; never inside
+`site-packages` or an `.app` bundle, which an upgrade replaces. Set `GRIDFINANCE_DATA_DIR`
+to choose another folder.
 
 When the data folder sits inside OneDrive, Dropbox or Google Drive, Settings → About warns
 you: the sync service may upload the database, statements and exports. Installed builds
-live under LocalAppData and are not synced.
+live outside those folders and are not synced.
 
 ```
 data/
   store.db                 the whole domain, in SQLite
-  secrets.json             DPAPI-encrypted credentials
+  secrets.json             credentials encrypted with DPAPI or the macOS Keychain
   backups/                 snapshots, including pre-migration copies
   statements/inbox/        drop statement files here
   statements/processed/    files already read
@@ -314,15 +372,18 @@ you pass `--force`; force takes a backup of the database, secrets and profile fi
   machine. The only outbound requests are the ones you configure: Redbark (if bank sync is
   on), Google Sheets (if enabled), the AI provider you choose, and the GitHub update check.
   The update check can be turned off in Settings → About; the web UI, the assistant bridge
-  and the read API are loopback-only.
+  and the read API are loopback-only. Layout sync is the one listener that faces the
+  network, and it binds only this device's Tailscale address, carries only canvases, and
+  requires the shared sync key.
 - **The web API needs a fresh launch token.** The launcher puts a per-launch token in the
   URL fragment; API requests without it are refused, so another local process cannot drive
   the write-capable API just by finding the port.
 - **PINs are hardened.** 8–32 digits, salted PBKDF2, five failed attempts → five-minute
   lockout. Both bridges refuse to start without one.
-- **Keys are DPAPI-encrypted** and never written to settings, exports or logs. A key that
-  cannot be decrypted is reported, not treated as absent. On macOS/Linux development
-  installs the fallback is explicit base64 and should not hold real keys.
+- **Keys are encrypted by the operating system** — DPAPI on Windows, the login Keychain
+  on macOS — and never written to settings, exports or logs. A key that cannot be
+  decrypted is reported, not treated as absent. On Linux development installs the
+  fallback is explicit base64 and should not hold real keys.
 - **The assistant is read-only by default.** `ai_writes` starts off and `ai_confirm` starts
   on; a `before-ai` revision is taken before the first write, and every write is audited.
   Disabled tools are rejected inside `execute_tool`, not just hidden from the chat UI.

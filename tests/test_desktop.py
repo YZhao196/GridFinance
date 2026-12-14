@@ -47,3 +47,11 @@ def test_only_release_pages_may_be_opened():
     assert api.open_url("https://example.com/release") is False
     assert api.open_url("https://github.com/YZhao196/GridFinance") is False
     assert api.open_url("file:///C:/Windows/system32/calc.exe") is False
+
+
+def test_the_startup_hint_names_the_platforms_runtime(monkeypatch):
+    mod = _module()
+    monkeypatch.setattr(mod.sys, "platform", "darwin")
+    assert "WebKit" in mod._runtime_hint()
+    monkeypatch.setattr(mod.sys, "platform", "win32")
+    assert "WebView2" in mod._runtime_hint()

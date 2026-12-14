@@ -2,17 +2,54 @@ import base64
 import json
 import os
 import stat
+import subprocess
 
 import pytest
 
+from finance_tool.store import secrets as secretstore
 from finance_tool.store.secrets import (
     REDACTED,
     SECRET_KEYS,
     Secrets,
+    SecretStorageError,
     load_secrets,
     redact,
     save_secrets,
 )
+
+
+class _Keychain:
+    """The three `security` commands this app uses, backed by a dict."""
+
+    def __init__(self, fail_write: bool = False):
+        self.items: dict[str, str] = {}
+        self.fail_write = fail_write
+        self.calls: list[list[str]] = []
+
+    def run(self, args: list[str]) -> subprocess.CompletedProcess:
+        self.calls.append(args)
+        command = args[1]
+        flag = lambda name: args[args.index(name) + 1]
+        if command == "add-generic-password":
+            if self.fail_write:
+                return subprocess.CompletedProcess(args, 1, "", "denied")
+            self.items[flag("-a")] = flag("-w")
+            return subprocess.CompletedProcess(args, 0, "", "")
+        if command == "find-generic-password":
+            if flag("-a") in self.items:
+                return subprocess.CompletedProcess(args, 0, self.items[flag("-a")] + "\n", "")
+            return subprocess.CompletedProcess(args, 44, "", "not found")
+        if command == "delete-generic-password":
+            self.items.pop(flag("-a"), None)
+            return subprocess.CompletedProcess(args, 0, "", "")
+        raise AssertionError(f"unexpected security command {command}")
+
+
+def _use_keychain(monkeypatch, fail_write: bool = False) -> _Keychain:
+    keychain = _Keychain(fail_write=fail_write)
+    monkeypatch.setattr(secretstore, "_security_path", lambda: "/usr/bin/security")
+    monkeypatch.setattr(secretstore, "_run_security", keychain.run)
+    return keychain
 
 
 def test_load_of_a_missing_file_is_empty(tmp_path):
@@ -82,7 +119,7 @@ def test_there_is_no_field_for_a_bank_password():
     assert not any("password" in name for name in fields)
     assert set(SECRET_KEYS) == {
         "llm_anthropic", "llm_openai", "llm_deepseek", "llm_openrouter",
-        "llm_custom", "feed_redbark", "app_pin_hash",
+        "llm_custom", "feed_redbark", "app_pin_hash", "layout_sync",
     }
 
 
@@ -168,3 +205,64 @@ def test_a_plaintext_fallback_is_reported():
 
     assert loaded.llm_openai == "dev-key"
     assert "llm_openai" in loaded.plaintext
+
+
+# ----------------------------------------------------------------- macOS Keychain
+
+
+def test_macos_stores_the_credential_in_the_keychain_not_the_file(tmp_path, monkeypatch):
+    keychain = _use_keychain(monkeypatch)
+    path = tmp_path / "secrets.json"
+
+    save_secrets(Secrets(feed_redbark="https://secret.example/key"), path)
+
+    stored = json.loads(path.read_text())
+    assert stored["feed_redbark"] == "keychain:feed_redbark"
+    assert keychain.items["feed_redbark"] == "https://secret.example/key"
+    assert "secret.example" not in path.read_text()
+    assert load_secrets(path).feed_redbark == "https://secret.example/key"
+
+
+def test_macos_revoking_deletes_the_keychain_item(tmp_path, monkeypatch):
+    keychain = _use_keychain(monkeypatch)
+    path = tmp_path / "secrets.json"
+    save_secrets(Secrets(feed_redbark="https://secret.example/key"), path)
+
+    loaded = load_secrets(path)
+    loaded.revoke("feed_redbark")
+    save_secrets(loaded, path)
+
+    assert "feed_redbark" not in keychain.items
+    assert not path.exists(), "revoking the last credential leaves no file"
+
+
+def test_macos_an_unreadable_keychain_item_is_reported(tmp_path, monkeypatch):
+    _use_keychain(monkeypatch)
+    loaded = Secrets.from_dict({"llm_openai": "keychain:llm_openai"})
+
+    assert loaded.llm_openai is None
+    assert "llm_openai" in loaded.broken
+
+
+def test_macos_refuses_to_downgrade_when_the_keychain_fails(tmp_path, monkeypatch):
+    _use_keychain(monkeypatch, fail_write=True)
+    path = tmp_path / "secrets.json"
+
+    with pytest.raises(SecretStorageError):
+        save_secrets(Secrets(feed_redbark="https://secret.example/key"), path)
+
+    assert not path.exists()
+
+
+def test_macos_migrates_a_legacy_plaintext_value_to_the_keychain(tmp_path, monkeypatch):
+    keychain = _use_keychain(monkeypatch)
+    path = tmp_path / "secrets.json"
+    path.write_text(json.dumps({
+        "feed_redbark": "plain:" + base64.b64encode(b"legacy").decode("ascii")}),
+        encoding="utf-8")
+
+    loaded = load_secrets(path)
+    save_secrets(loaded, path)
+
+    assert json.loads(path.read_text())["feed_redbark"] == "keychain:feed_redbark"
+    assert keychain.items["feed_redbark"] == "legacy"

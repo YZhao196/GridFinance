@@ -12,3 +12,4 @@ build/
 *.p12
 frontend/node_modules/
 .claude/
+macos/GridFinance.icns

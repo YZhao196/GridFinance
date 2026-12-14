@@ -1,7 +1,8 @@
 """Draw the app icon: a dot grid with a rising line, on the app's dark canvas.
 
-Run with Pillow available (the Windows build venv has it). Writes windows/GridFinance.ico
-and a 256px PNG used by the Inno Setup wizard.
+Run with Pillow available (the Windows build venv has it). Writes windows/GridFinance.ico,
+a 256px PNG used by the Inno Setup wizard, and a 1024px PNG the macOS build turns into an
+``.icns``.
 """
 
 from __future__ import annotations
@@ -52,9 +53,11 @@ def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     base = draw()
     base.resize((256, 256), Image.LANCZOS).save(OUT / "GridFinance.png")
+    base.save(OUT / "GridFinance-1024.png")
     base.save(OUT / "GridFinance.ico",
               sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
-    print(f"wrote {OUT / 'GridFinance.ico'} and {OUT / 'GridFinance.png'}")
+    print(f"wrote {OUT / 'GridFinance.ico'}, {OUT / 'GridFinance.png'} "
+          f"and {OUT / 'GridFinance-1024.png'}")
 
 
 if __name__ == "__main__":

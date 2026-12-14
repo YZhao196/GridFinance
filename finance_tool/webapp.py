@@ -35,6 +35,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from finance_tool import __version__, paths
+from finance_tool import layout_sync as laysync
 from finance_tool import query as sqlquery
 from finance_tool import update_check as updates
 from finance_tool import tiles as customtiles
@@ -268,6 +269,12 @@ class WebApp:
         self.fixed_today = today
         self.cache = HookCache()
         self.store = store if store is not None else Store.load(self.data_dir)
+        # Layout sync is created by the server (it owns the store thread); these keep the
+        # listener's callbacks on that thread and serialise layout reads with merges.
+        self.store_call: Callable[[Callable[..., Any], tuple], Any] | None = None
+        self.sync_server: laysync.LayoutSyncServer | None = None
+        self.layout_error = ""
+        self._layout_lock = threading.RLock()
         self._seed()
 
     # ------------------------------------------------------------------ plumbing
@@ -285,6 +292,7 @@ class WebApp:
     def _seed(self) -> None:
         """First run, or a corrupt layout: a Dashboard, never a blank canvas (§8)."""
         store = self.store
+        changed = False
         if not store.settings.grid_dots:
             # Layouts used the twelve-column grid. The canvas is now a square dot grid at
             # twice the column resolution, so horizontal coordinates double; rows keep
@@ -294,17 +302,27 @@ class WebApp:
                     widget.x *= 2
                     widget.w *= 2
             store.settings.grid_dots = True
-            if not store.read_only:
-                store.save_settings()
+            changed = True
+        # Layout sync needs the device to be identifiable and every canvas dated before a
+        # peer can tell which copy is newer. An old layout has no stamp, so today's is
+        # used once and saved.
+        changed = laysync.ensure_device(store) or changed
+        stamp = laysync.now_stamp()
+        for canvas in store.settings.canvases:
+            if not getattr(canvas, "updated_at", ""):
+                canvas.updated_at = stamp
+                changed = True
         if store.read_only:
             return
         if not store.settings.canvases:
             widgets = [PlacedWidget(widget=w, x=x, y=y, w=w_, h=h)
                        for w, x, y, w_, h in DEFAULT_DASHBOARD]
-            store.add_canvas("Dashboard", widgets)
-            store.save_settings()
+            store.add_canvas("Dashboard", widgets, canvas_id="canvases_dashboard")
+            changed = True
         elif store.canvas(store.settings.canvas_active) is None:
             store.settings.canvas_active = store.settings.canvases[0].id
+            changed = True
+        if changed:
             store.save_settings()
 
     def _commit(self, action: str = "", target: str = "", detail: str = "") -> None:
@@ -348,6 +366,7 @@ class WebApp:
             "data_warning": paths.data_warning(self.data_dir),
             "profile_external_change": self._profile_external_change(),
             "afm_found": self._afm_path() is not None,
+            "layout": self.layout_status(secrets),
             "version": store.version,
         }
 
@@ -489,6 +508,8 @@ class WebApp:
                                   for w in body["widgets"]]
             except (TypeError, ValueError, KeyError) as exc:
                 raise ApiError(400, f"bad layout: {exc}") from exc
+        if "name" in body or "widgets" in body:
+            canvas.updated_at = laysync.now_stamp()
         self.store.version += 1
         self.store.save_settings()
         return _jsonable(canvas)
@@ -513,6 +534,261 @@ class WebApp:
                                       for w in source.widgets])
         self.store.save_settings()
         return _jsonable(copy)
+
+    # ------------------------------------------------------------------ layout sync
+
+    def layout_status(self, secrets=None) -> dict:
+        """The Devices panel's whole state: Tailscale, the listener, the key, the last sync."""
+        settings = self.store.settings
+        status = laysync.tailscale_status()
+        if secrets is None:
+            secrets = self.secrets()
+        server = self.sync_server
+        running = bool(server is not None and server.running)
+        host = settings.layout_sync_host or status.ip
+        address = server.address if running and server is not None else (
+            f"{host}:{settings.layout_sync_port}" if host else "")
+        return {
+            "device": {"id": settings.layout_device_id,
+                       "name": settings.layout_device_name},
+            "tailscale": status.to_dict(),
+            "enabled": settings.layout_sync_enabled,
+            "running": running,
+            "host": server.host if running and server is not None
+            else settings.layout_sync_host,
+            "address": address,
+            "port": settings.layout_sync_port,
+            "key_present": bool(secrets.layout_sync),
+            "last": settings.layout_sync_last,
+            "error": self.layout_error,
+        }
+
+    def export_layout(self) -> dict:
+        with self._layout_lock:
+            return laysync.bundle(self.store)
+
+    def layout_apply(self, incoming: dict) -> dict:
+        """Merge a peer's bundle and keep the store, cache and audit in step."""
+        with self._layout_lock:
+            summary = laysync.merge(self.store, incoming)
+            if summary["changed"]:
+                self.cache.clear()
+                self._commit("layout_sync", summary["device"],
+                             laysync.describe(summary))
+            return summary
+
+    def _layout_token(self) -> str:
+        token = self.secrets().layout_sync
+        if not token:
+            raise ApiError(400, "Generate a layout sync key first.")
+        return token
+
+    def _note_layout(self, text: str) -> None:
+        self.store.settings.layout_sync_last = (
+            f"{datetime.now().isoformat(timespec='seconds')} {text}")
+        self.store.save_settings()
+
+    def layout_key(self, *, rotate: bool = False) -> dict:
+        secrets = self.secrets()
+        if rotate or not secrets.layout_sync:
+            if self.sync_server is not None:
+                self.stop_layout_sync()
+            secrets.layout_sync = _secrets.token_urlsafe(32)
+            save_secrets(secrets, self.secrets_file)
+            if self.store.settings.layout_sync_enabled:
+                # The listener holds the old key; start it again with the new one.
+                try:
+                    self.start_layout_sync()
+                except ApiError:
+                    self.store.settings.layout_sync_enabled = False
+                    self.store.save_settings()
+                    raise
+        return {"key": secrets.layout_sync, "address": self.layout_status()["address"]}
+
+    def layout_configure(self, body: dict) -> dict:
+        """Enable, disable or re-point the listener. It is only saved once it binds."""
+        settings = self.store.settings
+        old = (settings.layout_sync_enabled, settings.layout_sync_port,
+               settings.layout_sync_host, settings.layout_device_name)
+        if "port" in body:
+            try:
+                settings.layout_sync_port = laysync.clean_port(body["port"])
+            except laysync.LayoutSyncError as exc:
+                raise ApiError(400, str(exc)) from None
+        if "host" in body:
+            text = str(body.get("host") or "").strip()
+            if text and not laysync.is_bind_host(text):
+                raise ApiError(400, "Layout sync listens on this device's Tailscale "
+                                    "address, or loopback for one machine.")
+            settings.layout_sync_host = text
+        if "device_name" in body:
+            settings.layout_device_name = str(body.get("device_name") or "").strip()[:60] \
+                or laysync.default_device_name()
+        if "key" in body:
+            # Pairing: the second device pastes the first device's key so both sides
+            # accept each other. The value is stored encrypted like every credential.
+            pasted = str(body.get("key") or "").strip()
+            if pasted and not 16 <= len(pasted) <= 128:
+                raise ApiError(400, "That does not look like a layout sync key.")
+            if pasted:
+                secrets = self.secrets()
+                secrets.layout_sync = pasted
+                save_secrets(secrets, self.secrets_file)
+        wanted = bool(body.get("enabled", settings.layout_sync_enabled))
+        try:
+            if wanted:
+                if not self.secrets().layout_sync:
+                    # Turning it on is the moment to mint the shared key; the panel
+                    # shows it so the other device can be paired.
+                    self.layout_key()
+                self.start_layout_sync()
+                settings.layout_sync_enabled = True
+            else:
+                self.stop_layout_sync()
+                settings.layout_sync_enabled = False
+        except Exception:
+            (settings.layout_sync_enabled, settings.layout_sync_port,
+             settings.layout_sync_host, settings.layout_device_name) = old
+            raise
+        self.layout_error = ""
+        self.store.save_settings()
+        return self.layout_status()
+
+    def start_layout_sync(self) -> None:
+        """Bind the layout listener on this device's private Tailscale address."""
+        self.stop_layout_sync()
+        settings = self.store.settings
+        token = self._layout_token()
+        host = settings.layout_sync_host.strip()
+        if not host:
+            status = laysync.tailscale_status(force=True)
+            if not status.ip:
+                raise ApiError(400, status.error or
+                               "Tailscale is not connected. Connect it, then try again.")
+            host = status.ip
+        if not laysync.is_bind_host(host):
+            raise ApiError(400, "Layout sync listens on this device's Tailscale address.")
+        server = laysync.LayoutSyncServer(
+            host, settings.layout_sync_port, token,
+            get_bundle=self.export_layout,
+            apply_bundle=lambda incoming: self._on_store_thread(self.layout_apply,
+                                                                incoming),
+            device={"id": settings.layout_device_id, "name": settings.layout_device_name},
+            app_version=__version__,
+        )
+        try:
+            server.start()
+        except OSError as exc:
+            message = (f"Layout sync could not listen on {host}:"
+                       f"{settings.layout_sync_port}. {exc.strerror or exc}")
+            self.layout_error = message
+            raise ApiError(400, message) from None
+        self.sync_server = server
+        self.layout_error = ""
+
+    def _on_store_thread(self, fn: Callable[..., Any], *args: Any) -> Any:
+        if self.store_call is None:
+            return fn(*args)
+        return self.store_call(fn, args)
+
+    def stop_layout_sync(self) -> None:
+        server, self.sync_server = self.sync_server, None
+        if server is not None:
+            server.close()
+
+    def _layout_peer(self, fn: Callable[[], Any]) -> Any:
+        """Peer input is untrusted: every failure is a 400, never a traceback."""
+        try:
+            return fn()
+        except laysync.LayoutSyncError as exc:
+            raise ApiError(400, str(exc)) from None
+
+    def _is_self(self, host: str, port: int) -> bool:
+        server = self.sync_server
+        if server is None or port != server.port:
+            return False
+        if host == server.host or host in {"127.0.0.1", "::1", "localhost"}:
+            return True
+        return host == laysync.tailscale_status().ip
+
+    def layout_pull(self, body: dict) -> dict:
+        def run() -> tuple[str, int, dict]:
+            host = laysync.clean_host(body.get("host"))
+            port = laysync.clean_port(body.get("port") or
+                                      self.store.settings.layout_sync_port)
+            if self._is_self(host, port):
+                raise ApiError(400, "That is this device. Choose another one.")
+            return host, port, laysync.fetch(host, port, self._layout_token())
+
+        host, _port, incoming = self._layout_peer(run)
+        summary = self.layout_apply(incoming)
+        text = f"Pulled from {host}: {laysync.describe(summary)}"
+        self._note_layout(text)
+        return {"ok": True, "text": text, "summary": summary,
+                "layout": self.layout_status()}
+
+    def layout_push(self, body: dict) -> dict:
+        def run() -> tuple[str, dict]:
+            host = laysync.clean_host(body.get("host"))
+            port = laysync.clean_port(body.get("port") or
+                                      self.store.settings.layout_sync_port)
+            if self._is_self(host, port):
+                raise ApiError(400, "That is this device. Choose another one.")
+            token = self._layout_token()
+            # Merge the peer's copy first, then send the union back, then take whatever
+            # the peer merged concurrently. Both ends end with the same canvases.
+            pulled = self.layout_apply(laysync.fetch(host, port, token))
+            remote = laysync.push(host, port, token, self.export_layout())
+            pushed = self.layout_apply(remote["layout"])
+            theirs = remote.get("summary") if isinstance(remote.get("summary"), dict) else {}
+            summary = {name: pulled.get(name, 0) + pushed.get(name, 0) + theirs.get(name, 0)
+                       for name in ("added", "updated", "deleted", "kept")}
+            summary["changed"] = bool(pulled.get("changed") or pushed.get("changed")
+                                      or theirs.get("changed"))
+            summary["device"] = pulled.get("device") or pushed.get("device") or host
+            return host, summary
+
+        host, summary = self._layout_peer(run)
+        text = f"Synced with {host}: {laysync.describe(summary)}"
+        self._note_layout(text)
+        return {"ok": True, "text": text, "summary": summary,
+                "layout": self.layout_status()}
+
+    def layout_sync_now(self, body: dict) -> dict:
+        """Sync with one named peer, or with every reachable GridFinance on the tailnet."""
+        settings = self.store.settings
+        port = self._layout_peer(lambda: laysync.clean_port(
+            body.get("port") or settings.layout_sync_port))
+        explicit = str(body.get("host") or "").strip()
+        if explicit:
+            result = self.layout_push({"host": explicit, "port": port})
+            return {**result, "peers": [{"name": explicit, "ok": True,
+                                         "text": result["text"]}]}
+        if not settings.layout_sync_enabled:
+            raise ApiError(400, "Turn on layout sync first.")
+        status = laysync.tailscale_status(force=True)
+        peers = [peer for peer in status.peers if peer["online"]][:12]
+        if not peers:
+            raise ApiError(400, "No other online Tailscale device is available. "
+                                "Start Tailscale on the other device and try again.")
+        with ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
+            found = list(pool.map(lambda peer: laysync.health(peer["ip"], port), peers))
+        reachable = [(peer, info) for peer, info in zip(peers, found) if info]
+        if not reachable:
+            raise ApiError(400, "No other GridFinance device answered on the tailnet. "
+                                "Turn on layout sync on the other device.")
+        results = []
+        for peer, _info in reachable[:8]:
+            try:
+                outcome = self.layout_push({"host": peer["ip"], "port": port})
+            except ApiError as exc:
+                results.append({"name": peer["name"], "ok": False, "text": exc.message})
+            else:
+                results.append({"name": peer["name"], "ok": True, "text": outcome["text"]})
+        text = "; ".join(f"{row['name']}: {row['text']}" for row in results)
+        self._note_layout(text)
+        return {"ok": all(row["ok"] for row in results), "text": text,
+                "peers": results, "layout": self.layout_status()}
 
     # ------------------------------------------------------------------ entities
 
@@ -1351,6 +1627,13 @@ def _routes(app: WebApp) -> list[Route]:
         r("POST", "/api/canvases/([^/]+)/move", lambda m, q, b: app.canvas_move(m[1], b)),
         r("POST", "/api/canvases/([^/]+)/duplicate",
           lambda m, q, b: app.canvas_duplicate(m[1])),
+        r("GET", "/api/layout", lambda m, q, b: app.layout_status()),
+        r("POST", "/api/layout", lambda m, q, b: app.layout_configure(b)),
+        r("GET", "/api/layout/key", lambda m, q, b: app.layout_key()),
+        r("POST", "/api/layout/key/rotate", lambda m, q, b: app.layout_key(rotate=True)),
+        r("POST", "/api/layout/pull", lambda m, q, b: app.layout_pull(b)),
+        r("POST", "/api/layout/push", lambda m, q, b: app.layout_push(b)),
+        r("POST", "/api/layout/sync", lambda m, q, b: app.layout_sync_now(b)),
         r("POST", "/api/people/([^/]+)/settle", lambda m, q, b: app.settle_person(m[1])),
         r("POST", "/api/charges/track", lambda m, q, b: app.track_charge(b)),
         r("GET", "/api/transactions", lambda m, q, b: app.transactions(q)),
@@ -1449,6 +1732,19 @@ class Server:
         self.app: WebApp = self.worker.submit(
             lambda: WebApp(data_dir, today=today,
                            store=store_factory() if store_factory else None)).result()
+        # The layout listener runs on its own threads but its writes belong to the store
+        # thread, like every API request.
+        self.app.store_call = lambda fn, args: self.worker.submit(fn, *args).result()
+        if self.app.store.settings.layout_sync_enabled:
+            try:
+                self.worker.submit(self.app.start_layout_sync).result()
+            except ApiError as exc:
+                # A device that booted before Tailscale did keeps the setting but reports
+                # why the listener is down; the Devices panel can retry.
+                self.app.layout_error = exc.message
+            except Exception:
+                log.exception("could not start layout sync")
+                self.app.layout_error = "Layout sync could not start."
         self.routes = _routes(self.app)
         handler = type("Handler", (_Handler,), {"server_ref": self})
         self.httpd = _BoundedHTTPServer((host, port), handler)
@@ -1498,6 +1794,10 @@ class Server:
 
     def close(self) -> None:
         self.httpd.server_close()
+        try:
+            self.worker.submit(self.app.stop_layout_sync).result(timeout=5)
+        except Exception:
+            pass
         try:
             self.worker.submit(self.app.store.close).result(timeout=5)
         except Exception:

@@ -1,13 +1,14 @@
-"""Entry point for the packaged Windows app.
+"""Entry point for the packaged desktop app.
 
-The UI is served by the loopback API and rendered in a native WebView2 window, not the
-default browser. The window is the application: closing it stops the server and the
-process. ``--no-browser`` runs the server alone for headless use and automation.
+The UI is served by the loopback API and rendered in a native window — WebView2 on
+Windows, WKWebView on macOS — not the default browser. The window is the application:
+closing it stops the server and the process. ``--no-browser`` runs the server alone for
+headless use and automation.
 
 The window is frameless: the page draws its own titlebar, and the buttons there call
-:class:`_DesktopApi`. A frameless window loses the parts the system frame used to
-provide, so the Win32 messages below put back edge resizing, taskbar-aware maximising
-and a draggable titlebar.
+:class:`_DesktopApi`. Windows loses the parts the system frame used to provide, so the
+Win32 messages below put back edge resizing, taskbar-aware maximising and a draggable
+titlebar. macOS keeps its own window manager and uses pywebview's move/maximise calls.
 """
 
 from __future__ import annotations
@@ -226,7 +227,14 @@ class _DesktopApi:
         window = self._window()
         if window is None:
             return False
-        window.maximize()
+        # pywebview exposes maximize() on Windows/Linux and fullscreen on macOS.
+        try:
+            if hasattr(window, "maximize"):
+                window.maximize()
+            else:
+                window.toggle_fullscreen()
+        except Exception:
+            return False
         return True
 
     def close(self) -> None:
@@ -236,16 +244,29 @@ class _DesktopApi:
             window.destroy()
 
     def position(self) -> dict:
-        if not self.hwnd:
-            return {"x": 0, "y": 0}
-        rect = wintypes.RECT()
-        _user32.GetWindowRect(self.hwnd, ctypes.byref(rect))
-        return {"x": rect.left, "y": rect.top}
+        if self.hwnd:
+            rect = wintypes.RECT()
+            _user32.GetWindowRect(self.hwnd, ctypes.byref(rect))
+            return {"x": rect.left, "y": rect.top}
+        window = self._window()
+        if window is not None:
+            try:
+                return {"x": int(window.x), "y": int(window.y)}
+            except Exception:
+                pass
+        return {"x": 0, "y": 0}
 
     def move_to(self, x, y) -> None:
         if self.hwnd:
             _user32.SetWindowPos(self.hwnd, 0, int(x), int(y), 0, 0,
                                  _SWP_NOSIZE | _SWP_NOZORDER | _SWP_NOACTIVATE)
+            return
+        window = self._window()
+        if window is not None:
+            try:
+                window.move(int(x), int(y))
+            except Exception:
+                pass
 
     def begin_resize(self, edge: str) -> None:
         hit = _HT.get(str(edge).strip().lower())
@@ -295,7 +316,7 @@ def _server(args):
 
 
 def _window(server, url: str) -> None:
-    """Run the UI in a native WebView2 window; return when the user closes it."""
+    """Run the UI in a native webview window; return when the user closes it."""
     import webview
 
     api = _DesktopApi()
@@ -312,12 +333,30 @@ def _window(server, url: str) -> None:
         easy_drag=False,
         js_api=api,
     )
+    # The Windows edge-resize hook needs the native handle; on macOS pywebview's own
+    # window manager handles movement and the API falls back to its methods.
     webview.start(_install_native_chrome, (api,))
 
 
 def _message(text: str) -> None:
     if sys.platform == "win32":
         ctypes.windll.user32.MessageBoxW(None, text, "GridFinance", 0x10)
+    elif sys.platform == "darwin":
+        # osascript is present on every macOS install; the text is fixed and escaped.
+        import subprocess
+
+        safe = text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ")
+        subprocess.run(
+            ["osascript", "-e",
+             f'display alert "GridFinance" message "{safe}" as critical buttons {{"OK"}}'],
+            check=False, capture_output=True, timeout=30,
+        )
+
+
+def _runtime_hint() -> str:
+    if sys.platform == "darwin":
+        return "The macOS system WebKit runtime is required for the desktop window."
+    return ("Microsoft Edge WebView2 Runtime is required for the desktop window.")
 
 
 def main() -> None:
@@ -366,8 +405,8 @@ def main() -> None:
         if sys.stderr is not None:
             sys.stderr.flush()
         _message("GridFinance could not start.\n\n"
-                 "The details are in data\\gridfinance.log beside the app.\n\n"
-                 "Microsoft Edge WebView2 Runtime is required for the desktop window.")
+                 "The details are in data/gridfinance.log beside the app.\n\n"
+                 f"{_runtime_hint()}")
         raise
 
 

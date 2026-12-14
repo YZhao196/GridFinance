@@ -10,15 +10,16 @@ catalogue describe the *reference frontend that was deleted* — kept because th
 decisions worth reusing,
 not because that code is still here.
 
-Written 2026-10-07 against schema v1; §10 records the extensions through schema v4. This
+Written 2026-10-07 against schema v1; §10 records the extensions through schema v6. This
 document is the contract a new frontend reads.
 
 Read alongside `design-doc.md`, which is the specification, and `FRONTEND.md`, which is the
 interaction spec. This document describes what was *built*: the same decisions, plus the
 parts the spec left open, plus the traps that cost time.
 
-**Sizes.** 16.4k lines of backend / 57 files; 12.8k lines of tests. **1,158 tests passing**,
-1 skipped (a POSIX file-mode check that cannot run on Windows). No `ui/`.
+**Sizes.** 20.5k lines of backend / 62 files; 15.0k lines of tests. **1,319 tests collected**,
+2 skipped (POSIX file-mode and non-Windows path checks that cannot run on Windows). No
+`ui/`.
 
 ---
 
@@ -60,7 +61,8 @@ Corollaries a frontend must respect:
 ```
 finance_tool/
   paths.py            where data lives: store.db, secrets.json, backups/, statements/,
-                      exports/, profile.md
+                      exports/, profile.md (Application Support in a macOS .app)
+  layout_sync.py      canvas-only sync over Tailscale: bundle, merge, listener, client
   demo.py             a small in-memory dataset for --demo and --shot. Never written to disk.
   store/              +--------------------------------------------------+
     entities.py       |  no Qt in this block, enforced by a test          |
@@ -104,8 +106,9 @@ paths ← store ← engine ← hooks ← ui
 
 `importers`, `intake`, `sync`, `feeds` and `exports` are the engine modules allowed to touch
 the filesystem or a socket; `statements` is pure (bytes and text in). Network access outside
-the engine lives in `llm/` (the vendor SDKs), `httpapi` (a loopback server) and
-`mcp_server` (stdio). `query` opens the store read-only. Every other engine module is pure.
+the engine lives in `llm/` (the vendor SDKs), `httpapi` (a loopback server),
+`mcp_server` (stdio) and `layout_sync` (a tailnet listener and client). `query` opens the
+store read-only. Every other engine module is pure.
 
 ---
 
@@ -253,14 +256,18 @@ inbox_poll_minutes, feed_poll_minutes, sheets_enabled, sheets_url, feed_last_syn
 update_checks, update_dismissed, onboarded`. `ai_writes` gates every assistant tool that
 mutates the store; credentials never live here (see §4.8). `sheets_hash` is an internal
 hash of the last CSV, saved with the store but not exposed through `SETTING_FIELDS`.
+Layout sync adds `layout_device_id, layout_device_name, layout_sync_enabled,
+layout_sync_port, layout_sync_host, layout_sync_last, layout_tombstones`. The tombstone map
+is canvas id → deletion stamp; it is what stops a peer restoring a deleted canvas.
 
 **`StoreDocument`** — `schema_version` plus fourteen lists: `items, accounts, transactions,
 rules, goals, tracker, people, snapshots, reviews, imports, messages, notes, audit,
 custom_tiles`.
 
-**`PlacedWidget` / `Canvas`** — layout data: `widget, x, y, w, h, config` on a 12-column
-grid. Layout is *data*, and the engine never reads it. A frontend may replace this
-entirely; nothing in the backend depends on it.
+**`PlacedWidget` / `Canvas`** — layout data: `widget, x, y, w, h, config` on the dot grid,
+plus `Canvas.updated_at`, the per-canvas stamp layout sync compares. Layout is *data*, and
+the engine never reads it. A frontend may replace this entirely; nothing in the engine
+depends on it.
 
 ### 3.4 Money is a float
 
@@ -277,7 +284,7 @@ at display** — `theme.format_money`, in the UI layer.
 ```
 data/                     gitignored, created on first run
   store.db                the whole domain, in SQLite
-  secrets.json            DPAPI-encrypted credentials — never logged, never exported
+  secrets.json            DPAPI- or Keychain-encrypted credentials — never logged or exported
   backups/                snapshots, written before any migration or forced replacement
   statements/inbox/       statement files waiting to be read
   statements/processed/   statement files already read
@@ -306,7 +313,7 @@ of strings and therefore a column rather than a structure. A `list` or `dict` be
 keyed by a date, and a table each would mean several joins for a query nobody writes.
 
 **`user_version` is the schema marker, not a write timestamp.** A new database is stamped
-with `dbm.SCHEMA_VERSION` (4) when it is created. An older database is upgraded on its next
+with `dbm.SCHEMA_VERSION` (6) when it is created. An older database is upgraded on its next
 *writable* open: `ensure_schema` creates missing tables, `upgrade_schema` adds missing
 columns inside one transaction using each field's dataclass default, and only then bumps
 `user_version`. A database written by a newer build is never relabelled, and a read-only
@@ -451,15 +458,18 @@ diff or hand to someone. It is what `atomic_write_json` is still for.
 ```
 llm_anthropic   llm_openai   llm_deepseek
 llm_openrouter  llm_custom   feed_redbark
-app_pin_hash
+app_pin_hash    layout_sync
 ```
 
-**Values are encrypted with Windows DPAPI** (`CryptProtectData`/`CryptUnprotectData` through
-`ctypes`), tied to the Windows account, and stored with a `dpapi:` prefix. A plain value is
-read as legacy plaintext and re-encrypted on the next save; a `plain:` prefix exists only so
-tests and a non-Windows checkout can round-trip. Copying `store.db` and `secrets.json` to
-another machine leaves the values undecryptable, and the app reports that key as
-unconfigured instead of failing.
+**Values are encrypted by the operating system.** On Windows they use DPAPI
+(`CryptProtectData`/`CryptUnprotectData` through `ctypes`), tied to the Windows account, and
+are stored with a `dpapi:` prefix. On macOS the value lives in the login Keychain under
+service `GridFinance` and the file holds only a `keychain:` marker; if the Keychain refuses
+to store it, the save fails rather than writing plaintext. A plain value is read as legacy
+plaintext and re-encrypted on the next save; a `plain:` prefix exists only so tests and a
+Linux checkout can round-trip. Copying `store.db` and `secrets.json` to another machine
+leaves the values undecryptable, and the app reports that key as unconfigured instead of
+failing. Revoking a credential deletes its Keychain item as well as its file entry.
 
 `Secrets.__repr__` prints key *names*, never values, so a credential cannot reach a log
 through an f-string. `save_secrets` with nothing in it **deletes the file** — revoking
@@ -496,6 +506,7 @@ store.mark_share_paid(item_id, occ, person_id, paid=True)
 store.split_series_from(item_id, occ) -> (original, tail)
 # Canvases:
 store.add_canvas / rename_canvas / delete_canvas / reorder_canvas / canvas / active_canvas
+store.touch_canvas(id)          # stamp a layout change for sync
 # Persistence:
 store.save()          # writes both files atomically and bumps version
 store.backup(reason)  # copy the store aside; returns the path
@@ -507,6 +518,47 @@ with the tail. The past is untouched. This is what "change it and everything aft
 
 **Mutators bump `version` but do not write.** The caller decides when to `save()`, so a
 popout that edits six fields writes once.
+
+### 4.10 Layout sync over Tailscale
+
+`finance_tool/layout_sync.py` moves **only** canvases between devices. A bundle is
+`{format: "gridfinance.layout/1", device, generated_at, canvases, tombstones}`. Each canvas
+carries its own `updated_at` (ISO-8601 UTC, microseconds) and its widgets; nothing reads
+`doc.transactions`, `doc.accounts` or any other ledger table. The format string is checked
+before anything else, and a bundle is validated whole — ids, size and position bounds,
+widget config as an object, at most 200 canvases and 500 widgets each — so a malformed peer
+cannot half-apply a layout.
+
+**Merge is per canvas, last writer wins.** For each incoming canvas: a local tombstone at
+least as new as the incoming edit wins (the deletion is kept); otherwise the newer
+`updated_at` wins, with a tie going to the deletion. A canvas the peer has and this device
+does not is appended. Incoming tombstones delete a local canvas only when they are newer,
+and never the last one — the app always keeps a canvas (§7 invariant 14). Tombstones are
+pruned after 365 days. Canvas *order* is not synced; it stays local.
+
+**Transport.** `LayoutSyncServer` binds one address and exposes only `GET /health`,
+`GET /layout` and `POST /layout`; it has no ledger route. The address must be loopback or a
+Tailscale address (`100.64.0.0/10` or `fd7a:115c:a1e0::/48`) — binding a LAN address is
+refused. Every `/layout` request must present the shared `layout_sync` key (constant-time
+compare); `/health` is open so a peer can be discovered without revealing the key.
+`tailscale status --json` supplies the device's own address and the peer list; the CLI is
+looked up on PATH and in its standard install locations, never run through a shell.
+
+The listener's callbacks are submitted to the web app's single store worker, so a merge
+cannot race an API request or touch the SQLite connection from another thread. Peer calls
+use short timeouts and treat every failure as a `LayoutSyncError` (a 400 to the UI), never a
+traceback. The web surface is:
+
+| Route | Meaning |
+|---|---|
+| `GET /api/layout` | status: Tailscale, listener, address, key presence, peers, last result |
+| `POST /api/layout` | enable/disable, port, listen host, device name, paired key |
+| `GET /api/layout/key` | show (or generate) the shared key; never part of bootstrap |
+| `POST /api/layout/key/rotate` | mint a new key and restart the listener |
+| `POST /api/layout/pull` / `push` | one peer; push merges both directions |
+| `POST /api/layout/sync` | one named peer, or every online peer answering `/health` |
+
+The AI has no tool for layout sync: it is a device-pairing action, not a finance action.
 
 ---
 
@@ -1286,9 +1338,9 @@ If a change breaks one of these, the change is wrong.
 22. **Transfers are not spending.** Rows in a transfer-kind category are excluded from
     income, expense, savings-rate and budget totals, and transfer detection never replaces a
     category a person or a rule chose.
-23. **Credentials live only in `secrets.json`, encrypted.** They are never in `Settings`,
-    never in an export, never in a log or a traceback; a copied store reports the key as
-    unconfigured rather than leaking it.
+23. **Credentials live only in `secrets.json` / the OS credential store, encrypted.** They
+    are never in `Settings`, never in an export, never in a log or a traceback; a copied
+    store reports the key as unconfigured rather than leaking it.
 24. **Read-only SQL is read-only in SQLite, not just in a validator.** One SELECT/WITH on a
     `mode=ro` connection, with an authorizer that refuses a write even if the text check
     were bypassed, and a LIMIT that is always applied (clamped to 5,000).
@@ -1333,6 +1385,16 @@ If a change breaks one of these, the change is wrong.
 37. **A view switcher changes presentation, not data.** A merged tile keeps one hook and one
     result; `config.view` selects a presentation from `hooks.views`, and the tile's band
     still decides the composition. It is canvas layout state, not a store write.
+38. **Layout sync carries layout, never the ledger.** The bundle has canvases, widget ids,
+    positions and per-tile config only; no transaction, account, note, message or secret is
+    serialisable into it, and the listener has no ledger route. (`layout_sync.py`)
+39. **The layout listener is reachable only through the tailnet.** It binds loopback or a
+    Tailscale address and refuses a LAN address; every layout request needs the shared key,
+    compared in constant time, and `/health` reveals only the app name, version and device
+    label. (`tests/test_layout_sync.py`)
+40. **A layout merge is per canvas, deletion-aware and store-threaded.** The newer edit wins,
+    a deletion wins a tie, the last canvas is never removed, and merges run through the
+    same single worker as API writes so SQLite is never touched from a listener thread.
 
 ---
 
@@ -1738,10 +1800,22 @@ Core remains **stdlib only**. `pyproject.toml` declares optional extras:
 | `ingest` | `pdfplumber` | CSV, OFX and CAMT.053 still work; a PDF import reports the missing extra |
 | `ai` | `anthropic`, `openai` | no assistant or LLM classification; the reason is surfaced |
 | `mcp` | `mcp` | the MCP server cannot start; everything else works |
+| `desktop` | `pywebview` | no native window; the loopback web run still works |
 | `dev` | `pytest` | — |
 | `all` | all of the above | — |
 
 Entry points: `python -m finance_tool.mcp_server` (stdio MCP),
 `python -m finance_tool.httpapi` (read-only CDR API using the stored PIN),
-`python -m finance_tool.assistant_api` (PIN-required assistant bridge on 8765), and
-`python scripts/migrate_afm.py --help`. The backend is otherwise imported, not launched.
+`python -m finance_tool.assistant_api` (PIN-required assistant bridge on 8765),
+`python -m finance_tool.webapp` (the loopback web app), `scripts/desktop.py` (the window
+entry point both installers package), and `python scripts/migrate_afm.py --help`. The
+backend is otherwise imported, not launched.
+
+**Packaging.** Windows builds with `windows/GridFinance.spec` + Inno Setup via
+`scripts/build_windows.ps1`; macOS builds `GridFinance.app` with `macos/GridFinance.spec`
+and wraps it in a DMG via `scripts/build_macos.sh`. The macOS bundle is ad-hoc signed by
+default, or Developer-ID signed with the hardened runtime and notarised when
+`MACOS_SIGN_IDENTITY` / `MACOS_NOTARY_PROFILE` are set. Because a `.app` is replaced on
+install, `paths._writable_root()` sends a frozen macOS build to
+`~/Library/Application Support/GridFinance`; a frozen Windows build still keeps `data/`
+beside the executable.

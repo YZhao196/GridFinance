@@ -107,6 +107,35 @@ export interface Canvas {
   id: string;
   name: string;
   widgets: Placed[];
+  updated_at?: string;
+}
+export interface LayoutPeer {
+  id: string;
+  name: string;
+  dns_name: string;
+  os: string;
+  ip: string;
+  online: boolean;
+}
+export interface LayoutState {
+  device: { id: string; name: string };
+  tailscale: {
+    installed: boolean;
+    running: boolean;
+    ip: string;
+    name: string;
+    version: string;
+    peers: LayoutPeer[];
+    error: string;
+  };
+  enabled: boolean;
+  running: boolean;
+  host: string;
+  address: string;
+  port: number;
+  key_present: boolean;
+  last: string;
+  error: string;
 }
 export interface Account {
   id: string;
@@ -166,6 +195,7 @@ export interface Bootstrap {
   data_warning: string;
   profile_external_change: boolean;
   afm_found: boolean;
+  layout: LayoutState;
   version: number;
 }
 export interface Period {

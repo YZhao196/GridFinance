@@ -5,7 +5,9 @@ One ``data/`` directory, created on first run:
 - **From a checkout**, beside the package (the repository root).
 - **From a built app**, beside the executable. A one-file build unpacks the program into a
   temporary directory, so deriving the store from ``__file__`` would throw the user's data
-  away on exit; the executable's own folder is the writable one.
+  away on exit; the executable's own folder is the writable one. The exception is a macOS
+  ``.app``: its executable lives inside the bundle, which the next install replaces, so
+  data goes to Application Support like an installed wheel.
 - **From an installed wheel**, never inside ``site-packages``. A pip upgrade or uninstall
   owns that directory, so the store lives in the user's data folder instead:
   ``%LOCALAPPDATA%\\GridFinance`` on Windows, ``~/Library/Application Support/GridFinance``
@@ -48,6 +50,10 @@ def _writable_root() -> Path:
     if override:
         return Path(override).expanduser().resolve()
     if is_frozen():
+        # A .app bundle is replaced on install and may sit in /Applications where a
+        # standard user cannot write. The store belongs in Application Support.
+        if sys.platform == "darwin":
+            return _user_data_root()
         return Path(sys.executable).resolve().parent
     return _source_or_user_root(Path(__file__).resolve().parent)
 

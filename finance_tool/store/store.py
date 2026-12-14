@@ -22,7 +22,7 @@ import sqlite3
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence, TypeVar
 
@@ -43,6 +43,15 @@ from finance_tool.store.entities import (
     TrackerItem,
     Transaction,
 )
+
+
+def layout_stamp() -> str:
+    """The timestamp layout sync compares. One format, UTC, sortable.
+
+    Microseconds matter: a canvas created and deleted inside the same second must not
+    tie, or a peer holding the old canvas would win the deletion.
+    """
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 from finance_tool.store.migrations import SCHEMA_VERSION
 
 E = TypeVar("E")
@@ -906,8 +915,12 @@ class Store:
     def active_canvas(self) -> Canvas | None:
         return self.canvas(self.settings.canvas_active)
 
-    def add_canvas(self, name: str, widgets: Sequence[PlacedWidget] | None = None) -> Canvas:
-        canvas = Canvas(id=new_id("canvases"), name=name, widgets=list(widgets or []))
+    def add_canvas(self, name: str, widgets: Sequence[PlacedWidget] | None = None,
+                   canvas_id: str | None = None) -> Canvas:
+        # The seeded Dashboard uses a fixed id so two fresh installs merge as one
+        # canvas rather than two identically named ones.
+        canvas = Canvas(id=canvas_id or new_id("canvases"), name=name,
+                        widgets=list(widgets or []), updated_at=layout_stamp())
         self.settings.canvases.append(canvas)
         self.settings.canvas_active = canvas.id
         self.version += 1
@@ -918,8 +931,15 @@ class Store:
         if canvas is None:
             raise StoreError(f"no canvas with id {canvas_id!r}")
         canvas.name = name
+        canvas.updated_at = layout_stamp()
         self.version += 1
         return canvas
+
+    def touch_canvas(self, canvas_id: str) -> None:
+        """Mark a canvas as changed now, so layout sync prefers this copy."""
+        canvas = self.canvas(canvas_id)
+        if canvas is not None:
+            canvas.updated_at = layout_stamp()
 
     def delete_canvas(self, canvas_id: str) -> bool:
         """Refused when it is the last one (§26). Returns whether it was deleted."""
@@ -929,6 +949,8 @@ class Store:
         self.settings.canvases[:] = [c for c in self.settings.canvases if c.id != canvas_id]
         if len(self.settings.canvases) == before:
             return False
+        # A tombstone stops a peer that still has this canvas from restoring it.
+        self.settings.layout_tombstones[canvas_id] = layout_stamp()
         if self.settings.canvas_active == canvas_id:
             self.settings.canvas_active = self.settings.canvases[0].id
         self.version += 1

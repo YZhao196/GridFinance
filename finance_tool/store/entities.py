@@ -462,6 +462,9 @@ class Canvas:
     id: str
     name: str = ""
     widgets: list[PlacedWidget] = field(default_factory=list)
+    # Last change to this canvas, as an ISO-8601 UTC stamp. Layout sync compares it
+    # per canvas so a peer with an older copy cannot undo a newer arrangement.
+    updated_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return encode(self)
@@ -552,6 +555,15 @@ class Settings:
     # Canvas layouts were stored in twelve columns; the square dot grid needs a one-time
     # doubling of every horizontal coordinate. Set once that migration has run.
     grid_dots: bool = False
+    # Layout sync (§26): a stable per-device identity, a Tailscale listener, and
+    # tombstones so a canvas deleted on one device is not resurrected by a peer.
+    layout_device_id: str = ""
+    layout_device_name: str = ""
+    layout_sync_enabled: bool = False
+    layout_sync_port: int = 8767
+    layout_sync_host: str = ""          # empty means the Tailscale address
+    layout_sync_last: str = ""
+    layout_tombstones: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return encode(self)

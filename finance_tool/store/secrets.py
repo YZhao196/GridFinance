@@ -3,15 +3,18 @@
 Rules this module exists to enforce:
 
 * Never logged, never included in an export or a bug report.
-* Encrypted with Windows DPAPI, which ties the ciphertext to the current Windows
-  account: copying the data folder elsewhere leaves the key undecryptable rather than
-  readable, and the app reports it as unconfigured instead of failing.
-* Revoking is a delete: a removed credential leaves no residue.
+* Encrypted with the operating system's credential store, tied to the current account:
+  Windows DPAPI, or the login Keychain on macOS. Copying the data folder elsewhere
+  leaves the key undecryptable rather than readable, and the app reports it as
+  unconfigured instead of failing.
+* Revoking is a delete: a removed credential leaves no residue, including in the
+  Keychain.
 * The bank password is never stored here or anywhere — the CDR consent flow happens on
   the bank's own page (§23).
 
-The non-Windows fallback is base64, which is obfuscation, not encryption. It exists so
-the test suite and development runs work elsewhere; a built app is a Windows app.
+The non-Windows, non-macOS fallback is base64, which is obfuscation, not encryption. It
+exists so the test suite and development runs work on Linux; a built app uses DPAPI or
+the Keychain.
 """
 
 from __future__ import annotations
@@ -20,7 +23,10 @@ import base64
 import ctypes
 import json
 import os
+import shutil
 import stat
+import subprocess
+import sys
 from ctypes import wintypes
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,7 +42,12 @@ SECRET_KEYS = (
     "llm_custom",
     "feed_redbark",
     "app_pin_hash",
+    # The shared key a peer must present to sync canvases over Tailscale.
+    "layout_sync",
 )
+
+# Keychain items are namespaced by service so the app owns exactly its own entries.
+KEYCHAIN_SERVICE = "GridFinance"
 
 # Credentials for feeds this app no longer supports are dropped on the next save rather
 # than kept as unread extras — a removed integration should leave no credential behind.
@@ -84,7 +95,60 @@ def _dpapi(data: bytes, *, protect: bool) -> bytes:
         windll.kernel32.LocalFree(blob_out.pbData)
 
 
-def _encode(value: str) -> str:
+def _security_path() -> str | None:
+    """The macOS Keychain CLI, or ``None`` off macOS. Patched by the tests."""
+    if sys.platform != "darwin":
+        return None
+    return shutil.which("security")
+
+
+def _run_security(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(args, capture_output=True, text=True, timeout=30, check=False)
+
+
+def _keychain_write(key: str, value: str) -> None:
+    tool = _security_path()
+    if tool is None:
+        raise OSError("the macOS Keychain is not available")
+    # -U replaces an existing item, so rotating a key leaves one entry, not two.
+    result = _run_security([tool, "add-generic-password", "-U", "-a", key,
+                            "-s", KEYCHAIN_SERVICE, "-w", value])
+    if result.returncode != 0:
+        raise OSError("the macOS Keychain refused the credential")
+
+
+def _keychain_read(key: str) -> str | None:
+    tool = _security_path()
+    if tool is None:
+        return None
+    result = _run_security([tool, "find-generic-password", "-a", key,
+                            "-s", KEYCHAIN_SERVICE, "-w"])
+    if result.returncode != 0:
+        return None
+    # -w prints the password followed by a newline; the password itself may contain
+    # spaces, so only the one terminating newline goes.
+    return result.stdout[:-1] if result.stdout.endswith("\n") else result.stdout
+
+
+def _keychain_delete(key: str) -> None:
+    tool = _security_path()
+    if tool is None:
+        return
+    _run_security([tool, "delete-generic-password", "-a", key, "-s", KEYCHAIN_SERVICE])
+
+
+def _encode(value: str, key: str | None = None) -> str:
+    if key and _security_path() is not None:
+        try:
+            # Rewriting every unchanged credential would touch the Keychain on every
+            # save; only an actual change needs the OS call.
+            if _keychain_read(key) != value:
+                _keychain_write(key, value)
+        except (OSError, subprocess.SubprocessError) as exc:
+            # Never silently downgrade a macOS credential to base64.
+            raise SecretStorageError("the macOS Keychain could not protect the "
+                                     "credential") from exc
+        return "keychain:" + key
     raw = value.encode("utf-8")
     try:
         return "dpapi:" + base64.b64encode(_dpapi(raw, protect=True)).decode("ascii")
@@ -92,18 +156,25 @@ def _encode(value: str) -> str:
         if os.name == "nt":
             # Never silently downgrade a Windows credential to base64.
             raise SecretStorageError("Windows could not protect the credential") from exc
-        # The development fallback is explicit and only ever used off Windows.
+        # The development fallback is explicit and only ever used off Windows/macOS.
         return "plain:" + base64.b64encode(raw).decode("ascii")
 
 
 def _decode(stored: str) -> str:
     """The plaintext behind a stored value, raising when it cannot be recovered."""
     try:
+        if stored.startswith("keychain:"):
+            value = _keychain_read(stored[9:])
+            if value is None:
+                raise UndecryptableSecret("the Keychain item could not be read")
+            return value
         if stored.startswith("dpapi:"):
             return _dpapi(base64.b64decode(stored[6:]), protect=False).decode("utf-8")
         if stored.startswith("plain:"):
             return base64.b64decode(stored[6:]).decode("utf-8")
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, UndecryptableSecret):
+            raise
         raise UndecryptableSecret("a stored credential could not be decrypted") from exc
     return stored
 
@@ -119,9 +190,11 @@ class Secrets:
     llm_custom: str | None = None
     feed_redbark: str | None = None
     app_pin_hash: str | None = None
+    layout_sync: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     broken: set[str] = field(default_factory=set, compare=False)
     plaintext: set[str] = field(default_factory=set, compare=False)
+    removed: set[str] = field(default_factory=set, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """The on-disk shape: known credentials encrypted, extras untouched."""
@@ -129,7 +202,7 @@ class Secrets:
         for key in SECRET_KEYS:
             value = getattr(self, key, None)
             if value:
-                payload[key] = _encode(value)
+                payload[key] = _encode(value, key)
         payload.update({k: v for k, v in self.extra.items() if v})
         return payload
 
@@ -161,6 +234,10 @@ class Secrets:
         if key not in SECRET_KEYS:
             raise KeyError(f"{key!r} is not a known secret")
         setattr(self, key, value or None)
+        if value:
+            self.removed.discard(key)
+        else:
+            self.removed.add(key)
 
     def revoke(self, key: str) -> None:
         """Revoking is a delete — no residue, no tombstone (§13)."""
@@ -195,17 +272,27 @@ def save_secrets(secrets: Secrets, path: Path | None = None) -> Path:
         handle.flush()
         os.fsync(handle.fileno())
 
+    def purge_keychain() -> None:
+        # A revoked credential leaves the Keychain too, not only the JSON file.
+        for key in secrets.removed:
+            try:
+                _keychain_delete(key)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
     if payload:
         _restrict(tmp)
     elif target.exists():
         # Revoked everything: leave no file behind at all.
         os.replace(tmp, target)
         target.unlink(missing_ok=True)
+        purge_keychain()
         return target
 
     os.replace(tmp, target)
     if payload:
         _restrict(target)
+    purge_keychain()
     return target
 
 
@@ -227,6 +314,6 @@ def decode_stored(stored: str | None) -> str | None:
     return _decode(stored) if stored else None
 
 
-def encode_stored(value: str) -> str:
+def encode_stored(value: str, key: str | None = None) -> str:
     """The encrypted on-disk form, for a migration into this one."""
-    return _encode(value)
+    return _encode(value, key)

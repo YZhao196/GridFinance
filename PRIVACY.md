@@ -13,14 +13,15 @@ Everything the app stores lives in its `data/` folder:
 - `store.db` — accounts, transactions, plan items, categorisations, notes and settings.
 - `statements/` — the statement files you import, and files already read.
 - `exports/` and `profile.md` — generated summaries and the assistant's profile notes.
-- `secrets.json` — API keys and the PIN hash, encrypted with Windows DPAPI on Windows.
+- `secrets.json` — API keys and the PIN hash, encrypted with Windows DPAPI on Windows; on
+  macOS the values themselves live in the login Keychain and the file holds only markers.
 - `backups/` — revision snapshots taken before migrations, restores and assistant writes.
 
-The folder is beside the executable in the installed app, beside the repository when run
-from source, and in `%LOCALAPPDATA%\GridFinance\data` (or the platform equivalent) for a
-wheel install. The About panel shows the exact path. If that path is inside OneDrive,
-Dropbox or Google Drive, the app warns you: that service may upload the database,
-statements and exports.
+The folder is beside the executable in the Windows app, beside the repository when run
+from source, and in `%LOCALAPPDATA%\GridFinance\data` or
+`~/Library/Application Support/GridFinance/data` for an installed wheel or the macOS app.
+The About panel shows the exact path. If that path is inside OneDrive, Dropbox or Google
+Drive, the app warns you: that service may upload the database, statements and exports.
 
 **The ledger is not encrypted at rest.** `store.db`, `statements/`, `exports/` and
 `profile.md` are ordinary files that anything running as you — or anyone with the disk —
@@ -110,11 +111,18 @@ automatically** in Settings → About, which also has a manual **Check now**.
 ## Security
 
 On Windows, API keys and the PIN hash are encrypted with DPAPI under your Windows account;
-copying `secrets.json` to another account leaves it undecryptable. The PIN is salted and
-hashed with PBKDF2. The web UI is only usable from the launch URL, which carries a
-per-launch token. On macOS/Linux development installs, secrets use a clearly marked
-`plain:` fallback because no platform key store is bound; do not use that mode for real
-credentials.
+copying `secrets.json` to another account leaves it undecryptable. On macOS they live in
+the login Keychain, protected by the OS account. The PIN is salted and hashed with PBKDF2.
+The web UI is only usable from the launch URL, which carries a per-launch token. On Linux
+development installs, secrets use a clearly marked `plain:` fallback because no platform
+key store is bound; do not use that mode for real credentials.
+
+**Layout sync** is off by default. When you turn it on, this device listens on its own
+Tailscale address and exchanges canvas layouts — canvas names, tile ids, positions, sizes
+and per-tile configuration — with the devices you pair using the shared key. No
+transaction, account, statement, note, chat message or credential is included in a layout
+bundle. Tailscale itself encrypts the connection between devices; the app additionally
+requires the sync key. Turning layout sync off stops the listener.
 
 The optional assistant and read bridges serve only on loopback and protect requests with
 the PIN. That PIN crosses loopback as an ordinary HTTP header with no TLS challenge: the
