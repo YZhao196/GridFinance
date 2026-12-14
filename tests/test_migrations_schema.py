@@ -10,11 +10,16 @@ import sqlite3
 import pytest
 
 from finance_tool.store import db as dbm
+from finance_tool.store.entities import Canvas
 from finance_tool.store.store import Store
 
 # What later stages added. The fixture writes today's schema and then removes exactly
 # these, so it is a real previous-version store rather than a hand-copied guess at one.
 STAGE0_COLUMNS = {
+    # `canvases` lives outside TABLES because it carries `position`, which is not a field on
+    # Canvas. That is why the schema upgrade skipped it, and why a store written before
+    # Canvas.updated_at existed failed on its first save.
+    "canvases": ("updated_at",),
     "accounts": ("provider", "masked", "balance_as_of"),
     "transactions": (
         "merchant", "note", "category_source", "category_confidence",
@@ -137,3 +142,58 @@ def test_a_read_only_open_of_an_old_store_leaves_it_alone(tmp_path):
     assert not (tmp_path / "backups").exists()
     assert store.doc.transactions[0].status == "posted"   # defaults still apply
     store.close()
+
+
+def test_an_old_store_gains_a_column_on_canvases(tmp_path):
+    """Guarded: `upgrade_schema` walked TABLES only, and canvases is kept outside it
+    because of its extra `position` column. So a store written before `Canvas.updated_at`
+    existed never gained the column, and the first save blew up with
+    "table canvases has no column named updated_at" — a crash, not a degraded screen."""
+    path = _old_store(tmp_path)
+    assert "updated_at" not in dbm.existing_columns(dbm.connect(path), "canvases")
+
+    store = Store.load(tmp_path)
+
+    try:
+        assert "updated_at" in dbm.existing_columns(store._conn, "canvases")
+    finally:
+        store.close()
+
+
+def test_an_upgraded_store_can_save_its_settings(tmp_path):
+    """The failure the upgrade exists to prevent, exercised through the write that hit it.
+
+    A schema upgrade that leaves the table still missing a column is worse than none: the
+    app opens, looks fine, and fails the moment anything is written.
+
+    The store has to contain a canvas, or `write_canvases` inserts nothing and the test
+    passes without exercising the column at all.
+    """
+    path = _old_store(tmp_path)
+    conn = dbm.connect(path)
+    try:
+        # A settings row *and* a canvas: `read_settings` returns None without the former,
+        # and then the canvas would never reach memory, never be written back, and this
+        # test would pass without touching the column.
+        conn.execute('INSERT OR REPLACE INTO "settings" (id, data) VALUES (1, ?)',
+                     ('{"schema_version": 1, "currency": "AUD", "lens": "month"}',))
+        conn.execute('INSERT INTO "canvases" (id, name, widgets, position) '
+                     "VALUES ('c_old', 'Dashboard', '[]', 0)")
+        conn.commit()
+    finally:
+        conn.close()
+
+    store = Store.load(tmp_path)
+    assert store.settings.canvases, "the fixture canvas must survive the upgrade"
+
+    store.save_settings()          # this is what raised OperationalError before
+    store.close()
+
+
+def test_missing_columns_sees_every_entity_table():
+    """No entity table can be invisible to the upgrade — that invisibility is the bug."""
+    tables = {name for name, _cls in dbm.entity_tables()}
+
+    assert set(dbm.TABLES) <= tables
+    assert dbm.CANVAS_TABLE in tables
+    assert any(cls is Canvas for _name, cls in dbm.entity_tables())

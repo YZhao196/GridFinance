@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.4 — 2026-12-14
+
+- **A store written before a field existed no longer fails on its first save.** The schema
+  upgrade walked the entity tables but not `canvases`, which is kept apart because it
+  carries an extra `position` column. A database written before `Canvas.updated_at` existed
+  therefore never gained the column, and the app crashed on launch with
+  `table canvases has no column named updated_at`. Both the detection and the upgrade now
+  go through one `entity_tables()` helper, so a table cannot be invisible to a migration
+  again. An existing store upgrades itself on the next launch, after a pre-migration
+  snapshot into `data/backups/`.
+
 ## 0.3.3 — 2026-12-14
 
 - **macOS app and installer.** `scripts/build_macos.sh` builds a self-contained

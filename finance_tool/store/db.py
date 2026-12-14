@@ -185,6 +185,18 @@ def existing_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row["name"] for row in conn.execute(f'PRAGMA table_info("{table}")')}
 
 
+def entity_tables() -> list[tuple[str, Any]]:
+    """Every table backed by an entity, including the ones kept outside ``TABLES``.
+
+    ``canvases`` holds ``position`` — which is not a field on :class:`Canvas`, the list's
+    order is — so it cannot live in ``TABLES``. Anything that walks the entity tables has to
+    come through here, or it silently skips canvases: that is exactly how a store written
+    before ``Canvas.updated_at`` existed kept a table without the column and failed on its
+    first save.
+    """
+    return [(table, cls) for table, (cls, _key) in TABLES.items()] + [(CANVAS_TABLE, Canvas)]
+
+
 def missing_columns(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     """(table, column) for every entity field an existing table does not have yet.
 
@@ -192,7 +204,7 @@ def missing_columns(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     detection that lets an old store gain a field instead of failing on its first write.
     """
     found: list[tuple[str, str]] = []
-    for table, (cls, _key) in TABLES.items():
+    for table, cls in entity_tables():
         present = existing_columns(conn, table)
         if not present:
             continue
@@ -261,7 +273,7 @@ def upgrade_schema(conn: sqlite3.Connection) -> list[tuple[str, str]]:
     if started:
         conn.execute("BEGIN")
     try:
-        for table, (cls, _key) in TABLES.items():
+        for table, cls in entity_tables():
             present = existing_columns(conn, table)
             if not present:
                 continue

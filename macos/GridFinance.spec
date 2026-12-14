@@ -34,15 +34,14 @@ datas = [
 binaries = []
 hiddenimports = []
 
-# The provider SDKs, the PDF reader and the webview are imported lazily, so PyInstaller
-# cannot see them. pythonnet/clr_loader are Windows-only and are deliberately absent.
-for package in ("anthropic", "openai", "pdfplumber", "mcp", "webview"):
+# The provider SDKs and the webview are imported lazily, so PyInstaller cannot see them.
+# Their modules go into the PYZ; copying every .py as a data file as well would ship a
+# second, readable copy of each SDK (about 28 MB for anthropic and openai alone).
+# pythonnet/clr_loader are Windows-only and are deliberately absent.
+for package in ("anthropic", "openai", "webview"):
     try:
-        if package == "mcp":
-            extra_datas, extra_binaries, extra_imports = collect_all(
-                package, filter_submodules=lambda name: not name.startswith("mcp.cli"))
-        else:
-            extra_datas, extra_binaries, extra_imports = collect_all(package)
+        extra_datas, extra_binaries, extra_imports = collect_all(
+            package, include_py_files=False)
     except Exception as exc:
         raise RuntimeError(
             f"the build is missing {package}; install the [all] extra before packaging"
@@ -50,7 +49,39 @@ for package in ("anthropic", "openai", "pdfplumber", "mcp", "webview"):
     datas += extra_datas
     binaries += extra_binaries
     hiddenimports += extra_imports
-hiddenimports += ["finance_tool.mcp_server", "webview.platforms.cocoa"]
+
+# Both are imported only inside functions, so name their entry modules explicitly.
+try:
+    import pdfplumber  # noqa: F401
+    import mcp  # noqa: F401
+except ImportError as exc:
+    raise RuntimeError(
+        "the build is missing pdfplumber or mcp; install the [all] extra before packaging"
+    ) from exc
+hiddenimports += ["finance_tool.mcp_server", "pdfplumber", "webview.platforms.cocoa"]
+try:
+    # mcp 2 renamed FastMCP to MCPServer; import only the module this app uses rather
+    # than collecting the whole package and every transport it offers.
+    import mcp.server.mcpserver  # noqa: F401
+except ImportError:
+    hiddenimports += ["mcp.server.fastmcp"]
+else:
+    hiddenimports += ["mcp.server.mcpserver"]
+
+excludes = [
+    # pdfplumber's renderer is imported only by Page.to_image, which this app never
+    # calls: text and tables come from pdfminer. PIL and PDFium would otherwise add
+    # ~22 MB and two native parsers for images nobody renders.
+    "PIL", "pypdfium2", "pypdfium2_raw", "pdfplumber.display",
+    # The stdio server never uses the CLI, the client's OAuth helpers, or the HTTP
+    # server's uvicorn runner. starlette/sse_starlette/cryptography stay: mcp 2 imports
+    # them at module level even for a stdio server.
+    "mcp.cli", "mcp.client.auth", "jwt", "pyjwt", "jsonschema",
+    "jsonschema_specifications", "rpds", "uvicorn", "multipart",
+    "python_multipart", "setuptools", "pkg_resources",
+    # No Qt or Tk in the app; pywebview uses Cocoa and WebKit here.
+    "PyQt6", "PySide6", "tkinter",
+]
 
 icon = os.path.join(SPECPATH, "GridFinance.icns")
 # Entitlements only apply to a real signing identity; an unsigned build is ad-hoc signed
@@ -66,7 +97,7 @@ a = Analysis(
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
-    excludes=["PyQt6", "PySide6", "tkinter"],
+    excludes=excludes,
     noarchive=False,
 )
 pyz = PYZ(a.pure)
