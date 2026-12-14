@@ -3,7 +3,7 @@
 [![CI](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml/badge.svg)](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml)
 
 A local-first personal budgeting app: a recurring plan, a reconciled ledger, and the
-dashboard that reads them. **Version 0.3.3 (beta); Windows and macOS.**
+dashboard that reads them. **Version 0.3.4 (beta); Windows and macOS.**
 
 **Run it:** the packaged app opens a native window — WebView2 on Windows, WKWebView on
 macOS — and GridFinance is a desktop program, not a website. `scripts/desktop.py` starts
@@ -82,7 +82,9 @@ Outputs are `dist\GridFinance\` (the app, Python included), `dist\GridFinance-<v
 and `dist\SHA256SUMS.txt`. The installer needs no administrator rights, adds a Start Menu
 shortcut, opens the app in a native WebView2 window, keeps `data\` beside the executable,
 and its uninstaller removes only the program — your ledger and keys stay. It also installs
-`PRIVACY.md`, `TERMS.md`, `THIRD_PARTY_NOTICES.md` and the `licenses/` folder.
+`PRIVACY.md`, `TERMS.md`, `THIRD_PARTY_NOTICES.md` and the `licenses/` folder. The bundle
+is about 62 MB: SDK modules ship once in the PYZ, and the unused PDF renderer and MCP HTTP
+extras are excluded.
 
 With no certificate the build signs with a local self-signed development certificate
 (Authenticode, but not trusted by Windows on another machine); see
@@ -99,9 +101,10 @@ With no certificate the build signs with a local self-signed development certifi
 The build needs macOS 12+, Xcode command-line tools, Python 3.11+ and Node (unless the
 committed frontend is used). It creates a build virtualenv, installs `.[all]` plus
 PyInstaller and Pillow, renders the `.icns`, builds the bundle and wraps it in
-`dist/GridFinance-<version>-macos-<arch>.dmg` with an Applications shortcut. The app keeps
+`dist/GridFinance-macos-<arch>.dmg` with an Applications shortcut. The app keeps
 its data in `~/Library/Application Support/GridFinance`, not inside the bundle, so
-replacing the app on the next install leaves the ledger alone.
+replacing the app on the next install leaves the ledger alone. It uses the same trimmed
+bundle as Windows, plus the pyobjc frameworks WebKit needs.
 
 With no certificate the bundle is signed ad-hoc: it runs on the Mac that built it and on
 other Macs only after the usual Gatekeeper quarantine override. For distribution, set a
@@ -156,9 +159,10 @@ manual **Check now**. Nothing is downloaded or installed automatically.
 
 Only a published Release is offered, so publishing one is the release step: tag it, update
 `__version__`, attach `GridFinance-<version>-setup.exe`,
-`GridFinance-<version>-macos-<arch>.dmg` and the checksum files, and older builds will
-offer it. A push to `main` alone is not an installable update and is deliberately not
-offered.
+`GridFinance-macos-<arch>.dmg` and the checksum files, and older builds will offer it. A
+push to `main` alone is not an installable update and is deliberately not offered. The DMG
+name is stable (`releases/latest/download/GridFinance-macos-<arch>.dmg`), so the site and
+the in-app link do not need to know the version.
 
 ## Sync layouts with Tailscale
 
@@ -188,7 +192,7 @@ disk until you rotate or remove it.
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,319 tests in about a minute.
+The suite is Qt-free and needs no display. It currently runs 1,324 tests in about a minute.
 CI (`.github/workflows/ci.yml`) runs it on Windows, then the frontend tests and build, and
 finally checks that the built frontend is committed and that a wheel ships a runnable app.
 `.github/workflows/macos.yml` runs the same backend suite on macOS and builds the DMG.

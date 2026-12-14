@@ -30,7 +30,6 @@ app; those files are part of this notice.
 |---|---|---|
 | CPython 3.13 | Python Software Foundation License 2.0 | `licenses/PSF-2.0-Python.txt` |
 | OpenSSL 3 | Apache License 2.0 | `licenses/Apache-2.0.txt` |
-| Tcl/Tk | BSD-style | `licenses/Tcl-Tk.txt` |
 | PyInstaller | GPL-2.0-or-later with the bootloader exception | `licenses/PyInstaller-COPYING.txt` |
 | Inno Setup | Inno Setup licence | Used to build the installer; no attribution is required by its licence. |
 

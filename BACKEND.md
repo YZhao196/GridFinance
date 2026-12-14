@@ -17,7 +17,7 @@ Read alongside `design-doc.md`, which is the specification, and `FRONTEND.md`, w
 interaction spec. This document describes what was *built*: the same decisions, plus the
 parts the spec left open, plus the traps that cost time.
 
-**Sizes.** 20.5k lines of backend / 62 files; 15.0k lines of tests. **1,319 tests collected**,
+**Sizes.** 20.5k lines of backend / 62 files; 15.1k lines of tests. **1,324 tests collected**,
 2 skipped (POSIX file-mode and non-Windows path checks that cannot run on Windows). No
 `ui/`.
 
@@ -1819,3 +1819,15 @@ default, or Developer-ID signed with the hardened runtime and notarised when
 install, `paths._writable_root()` sends a frozen macOS build to
 `~/Library/Application Support/GridFinance`; a frozen Windows build still keeps `data/`
 beside the executable.
+
+Both specs collect the lazily imported SDKs with `include_py_files=False` — their modules
+are already in the PYZ, and copying every `.py` again shipped a readable second copy
+(28 MB for `anthropic` + `openai`). `pdfplumber` and `mcp` are named explicitly rather
+than collected whole. The PDF renderer (`PIL`, `pypdfium2`/PDFium, `pdfplumber.display`)
+is excluded because `parse_pdf` calls only `extract_text`/`extract_tables`, which use
+pdfminer; the MCP CLI, client OAuth helpers, `uvicorn`, `jsonschema`, `multipart` and
+`setuptools` are excluded because the stdio server never reaches them. `cryptography`,
+`starlette` and `sse_starlette` stay: MCP 2 imports them at module level even for stdio.
+`GRIDFINANCE_ENTRY` overrides the entry point for a build-only self-test that runs under
+the same Analysis and excludes; on Windows that test parses a PDF and lists all 28 MCP
+tools in the frozen bundle. The trimmed Windows app is ~62 MB instead of ~115 MB.
