@@ -88,7 +88,9 @@ else
 fi
 codesign --verify --deep --strict "$APP"
 
-DMG="$DIST/GridFinance-${VERSION}-macos-${ARCH}.dmg"
+# Stable name, so releases/latest/download/GridFinance-macos-<arch>.dmg always resolves to
+# the newest release and the site never has to be told a version.
+DMG="$DIST/GridFinance-macos-${ARCH}.dmg"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 cp -R "$APP" "$STAGE/"

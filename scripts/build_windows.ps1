@@ -73,8 +73,7 @@ $iscc = (Get-Command iscc.exe -ErrorAction Stop).Source
 & $iscc "/DAppVersion=$Version" "windows\GridFinance.iss"
 if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
 
-$installer = Get-ChildItem "dist\GridFinance-*-setup.exe" |
-    Sort-Object LastWriteTime | Select-Object -Last 1
+$installer = Get-ChildItem "dist\GridFinance-$Version-setup.exe" | Select-Object -First 1
 if (-not $installer) { throw "The installer was not produced." }
 
 if (-not $SkipSign) {
@@ -86,7 +85,12 @@ if (-not $SkipSign) {
     if ($LASTEXITCODE -ne 0) { throw "Signing the installer failed." }
 }
 
-$hashTargets = @($signFiles[0], $installer.FullName)
+# Stable name, so releases/latest/download/GridFinance-setup.exe always resolves to the
+# newest release and the site never has to be told a version.
+$stable = Join-Path $root "dist\GridFinance-setup.exe"
+Copy-Item -LiteralPath $installer.FullName -Destination $stable -Force
+
+$hashTargets = @($signFiles[0], $stable)
 $lines = foreach ($file in $hashTargets) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
     "{0}  {1}" -f $hash, (Split-Path $file -Leaf)

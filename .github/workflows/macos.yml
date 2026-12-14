@@ -42,13 +42,13 @@ jobs:
           test -d dist/GridFinance.app
           test -x dist/GridFinance.app/Contents/MacOS/GridFinance
           plutil -lint dist/GridFinance.app/Contents/Info.plist
-          hdiutil imageinfo dist/GridFinance-*-macos-*.dmg >/dev/null
+          hdiutil imageinfo dist/GridFinance-macos-*.dmg >/dev/null
       - name: Upload the installer
         uses: actions/upload-artifact@v4
         with:
           name: GridFinance-macOS
           path: |
-            dist/GridFinance-*-macos-*.dmg
+            dist/GridFinance-macos-*.dmg
             dist/SHA256SUMS-macos.txt
           if-no-files-found: error
       - name: Attach the installer to a tagged release
@@ -56,6 +56,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/GridFinance-*-macos-*.dmg
+            dist/GridFinance-macos-*.dmg
             dist/SHA256SUMS-macos.txt
           fail_on_unmatched_files: true
