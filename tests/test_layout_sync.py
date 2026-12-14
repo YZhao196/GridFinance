@@ -9,8 +9,6 @@ from __future__ import annotations
 
 import json
 import socket
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 import pytest
@@ -203,16 +201,23 @@ def test_fetch_and_push_move_only_canvases(tmp_path):
 
 
 def test_an_oversized_body_is_refused(tmp_path):
+    """The listener refuses on the declared length, before reading the body.
+
+    Sent over a raw socket: the server answers 413 and closes while the client is still
+    writing, which a high-level client reports as a broken pipe rather than the status.
+    """
     _left, _right, server = _pair(tmp_path)
     try:
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{server.port}/layout",
-            data=b"{}" * (ls.MAX_BODY + 10),
-            headers={"Authorization": "Bearer " + "k" * 40,
-                     "Content-Type": "application/json"}, method="POST")
-        with pytest.raises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(request, timeout=5)
-        assert caught.value.code == 413
+        with socket.create_connection(("127.0.0.1", server.port), timeout=5) as conn:
+            conn.sendall(
+                b"POST /layout HTTP/1.1\r\n"
+                b"Host: 127.0.0.1\r\n"
+                b"Authorization: Bearer " + b"k" * 40 + b"\r\n"
+                b"Content-Type: application/json\r\n"
+                + f"Content-Length: {ls.MAX_BODY + 10}\r\n\r\n".encode("ascii")
+            )
+            status = conn.makefile("rb").readline()
+        assert b"413" in status
     finally:
         server.close()
 

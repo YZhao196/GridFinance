@@ -565,6 +565,7 @@ def test_a_built_app_writes_beside_the_executable_not_inside_it(monkeypatch, tmp
     unpacked = tmp_path / "_MEI1234"
     unpacked.mkdir()
 
+    monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "executable", str(where / "Finance Tool.exe"))
     monkeypatch.setattr(sys, "_MEIPASS", str(unpacked), raising=False)
@@ -576,6 +577,38 @@ def test_a_built_app_writes_beside_the_executable_not_inside_it(monkeypatch, tmp
         # Bundled read-only files really do come out of the unpack directory.
         assert built.RESOURCE_ROOT == unpacked
         assert all(str(d).startswith(str(unpacked)) for d in built.FONT_DIRS)
+    finally:
+        monkeypatch.undo()
+        importlib.reload(paths)
+
+
+def test_a_macos_bundle_writes_to_application_support(monkeypatch, tmp_path):
+    """A .app is replaced on the next install and may sit in /Applications, where a standard
+    user cannot write, so a macOS build keeps the store in Application Support instead. The
+    bundled read-only files still come out of the unpack directory."""
+    import importlib
+    import sys
+    from pathlib import Path
+
+    from finance_tool import paths
+
+    bundle = tmp_path / "Applications" / "GridFinance.app" / "Contents" / "MacOS"
+    bundle.mkdir(parents=True)
+    unpacked = tmp_path / "_MEI1234"
+    unpacked.mkdir()
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(bundle / "GridFinance"))
+    monkeypatch.setattr(sys, "_MEIPASS", str(unpacked), raising=False)
+    monkeypatch.delenv("GRIDFINANCE_DATA_DIR", raising=False)
+    try:
+        built = importlib.reload(paths)
+
+        expected = Path.home() / "Library" / "Application Support" / "GridFinance"
+        assert built.APP_ROOT == expected
+        assert built.DATA_DIR == expected / "data"
+        assert built.RESOURCE_ROOT == unpacked
     finally:
         monkeypatch.undo()
         importlib.reload(paths)

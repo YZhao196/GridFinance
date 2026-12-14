@@ -65,7 +65,9 @@ def test_round_trip_keeps_the_credential_but_encrypts_it_at_rest(tmp_path):
 
     assert loaded.feed_redbark == credential
     stored = json.loads(path.read_text())["feed_redbark"]
-    assert stored.startswith(("dpapi:", "plain:"))
+    # Windows seals with DPAPI, macOS stores only a Keychain reference, and platforms
+    # with neither fall back to the clearly-marked `plain:` form.
+    assert stored.startswith(("dpapi:", "keychain:", "plain:"))
     # The plaintext must not be lying in the file under any encoding.
     assert credential not in path.read_text()
 
