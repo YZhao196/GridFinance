@@ -88,9 +88,12 @@ icon = os.path.join(SPECPATH, "GridFinance.icns")
 # by PyInstaller and then by the build script.
 identity = os.environ.get("MACOS_SIGN_IDENTITY") or None
 entitlements = os.path.join(SPECPATH, "entitlements.plist") if identity else None
+# A build-only override lets the packaging self-test use the same analysis, hidden imports
+# and excludes as the real app without adding a diagnostic mode to the app itself.
+ENTRY = os.environ.get("GRIDFINANCE_ENTRY") or os.path.join(ROOT, "scripts", "desktop.py")
 
 a = Analysis(
-    [os.path.join(ROOT, "scripts", "desktop.py")],
+    [ENTRY],
     pathex=[ROOT],
     binaries=binaries,
     datas=datas,

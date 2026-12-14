@@ -40,7 +40,26 @@ def test_ci_builds_the_macos_installer_on_a_mac():
     assert "runs-on: macos-latest" in workflow
     assert "scripts/build_macos.sh" in workflow
     assert "upload-artifact" in workflow
-    assert "GridFinance-*-macos-*.dmg" in workflow
+    assert "GridFinance-macos-*.dmg" in workflow
+
+
+def test_both_specs_drop_duplicate_source_and_unused_pdf_mcp_code():
+    for path in (ROOT / "windows" / "GridFinance.spec",
+                 ROOT / "macos" / "GridFinance.spec"):
+        spec = path.read_text(encoding="utf-8")
+
+        # The SDK modules belong in the PYZ; a second copy of every .py is 28 MB.
+        assert "include_py_files=False" in spec
+        assert '"pdfplumber", "mcp"' not in spec
+        # The PDF renderer is never reached: text and tables use pdfminer.
+        assert '"PIL", "pypdfium2"' in spec
+        assert '"pdfplumber.display"' in spec
+        # Only the stdio server's module is imported; the full package is not collected.
+        assert '"mcp.server.mcpserver"' in spec
+        assert '"uvicorn"' in spec and '"jsonschema"' in spec
+        # A build-only entry override lets the packaging self-test reuse this analysis.
+        assert "GRIDFINANCE_ENTRY" in spec
+        compile(spec, path.name, "exec")
 
 
 def test_the_macos_icon_source_is_a_large_square_png():

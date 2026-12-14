@@ -10,6 +10,16 @@
   go through one `entity_tables()` helper, so a table cannot be invisible to a migration
   again. An existing store upgrades itself on the next launch, after a pre-migration
   snapshot into `data/backups/`.
+- **Smaller installers.** Both PyInstaller specs stop copying the provider SDKs a second
+  time as `.py` data files and exclude code the app never reaches: pdfplumber's Pillow and
+  PDFium renderer, the MCP CLI/client-auth helpers, uvicorn, jsonschema, python-multipart
+  and setuptools. The Windows app drops from 103 MB to 60 MB, and the installer from 43 MB
+  to 31 MB; `cryptography`, starlette and sse-starlette stay because MCP 2 imports them
+  even for a stdio server. A build-only self-test runs the trimmed analysis, parses a PDF
+  and lists all 28 MCP tools.
+- **Stable installer names.** The release assets are now `GridFinance-setup.exe` and
+  `GridFinance-macos-<arch>.dmg`, so the website can link to
+  `releases/latest/download/<name>` and always serve the newest build.
 
 ## 0.3.3 — 2026-12-14
 

@@ -72,9 +72,12 @@ excludes = [
 ]
 
 version_file = os.path.join(ROOT, "build", "win", "version_info.txt")
+# A build-only override lets the packaging self-test use the same analysis, hidden imports
+# and excludes as the real app without adding a diagnostic mode to the app itself.
+ENTRY = os.environ.get("GRIDFINANCE_ENTRY") or os.path.join(ROOT, "scripts", "desktop.py")
 
 a = Analysis(
-    [os.path.join(ROOT, "scripts", "desktop.py")],
+    [ENTRY],
     pathex=[ROOT],
     binaries=binaries,
     datas=datas,
