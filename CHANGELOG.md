@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Release builds are unsigned rather than self-signed.** `scripts/build_windows.ps1` no
+  longer signs with a self-signed development certificate by default: without a CA-issued
+  certificate it builds an unsigned installer, and signing with a certificate that does not
+  validate as trusted now fails the build unless `-AllowSelfSigned` is passed for local
+  testing. An untrusted signature is treated as invalid by Windows and browsers, adding
+  warning signals instead of removing them. Published installers remain self-signed until
+  the next release is built with a trusted certificate.
+
 ## 0.3.4 — 2026-12-14
 
 - **A store written before a field existed no longer fails on its first save.** The schema

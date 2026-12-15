@@ -86,8 +86,7 @@ and its uninstaller removes only the program — your ledger and keys stay. It a
 is about 62 MB: SDK modules ship once in the PYZ, and the unused PDF renderer and MCP HTTP
 extras are excluded.
 
-With no certificate the build signs with a local self-signed development certificate
-(Authenticode, but not trusted by Windows on another machine); see
+With no certificate the build produces an unsigned installer; see
 [Signing](#signing) for what Windows will and will not trust.
 
 ## macOS app and installer
@@ -123,10 +122,12 @@ tagged release.
 
 ### Signing
 
-The build signs `GridFinance.exe` and the installer with Authenticode. With no certificate
-it creates a self-signed development certificate under `build\win\signing\` (git-ignored):
-the signature is real, but Windows on any other machine does not trust the root and
-SmartScreen still warns.
+The build signs `GridFinance.exe` and the installer with Authenticode only when given a
+certificate. With no certificate it builds an unsigned installer. `-AllowSelfSigned` creates
+a self-signed development certificate under `build\win\signing\` (git-ignored) for testing the
+signing path, but Windows on another machine does not trust the root and treats the signature
+as invalid; the build rejects any signature that does not validate unless that switch is
+passed, and those builds must not be published.
 
 For a trusted signature, pass a CA-issued code-signing certificate:
 

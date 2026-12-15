@@ -2,9 +2,10 @@
 #
 # A trusted signature needs a code-signing certificate from a public CA (OV/EV) in a PFX:
 #   .\scripts\build_windows.ps1 -Pfx C:\certs\gridfinance.pfx -PfxPassword $env:SIGN_PASSWORD
-# With no certificate, -AllowSelfSigned creates a development certificate under
-# build\win\signing. The file is genuinely signed, but Windows on another machine will not
-# trust it and SmartScreen will still warn until a CA-issued certificate is used.
+# With no certificate there is nothing to sign with. -AllowSelfSigned creates a development
+# certificate under build\win\signing for local testing only; Windows on another machine
+# treats an untrusted signature as invalid, so signing with one fails unless that switch is
+# passed.
 
 [CmdletBinding()]
 param(
@@ -71,5 +72,11 @@ foreach ($file in $Files) {
     Move-Item -LiteralPath $signed -Destination $file -Force
     $sig = Get-AuthenticodeSignature -LiteralPath $file
     Write-Host ("Signed {0}: {1}" -f $file, $sig.Status)
-    if ($sig.Status -ne "Valid") { Write-Warning $sig.StatusMessage }
+    if ($sig.Status -ne "Valid") {
+        if ($AllowSelfSigned) {
+            Write-Warning ("Self-signed development signature ({0}): {1} Do not publish this build." -f $sig.Status, $sig.StatusMessage)
+        } else {
+            throw ("The signature on {0} is not trusted ({1}): {2}" -f $file, $sig.Status, $sig.StatusMessage)
+        }
+    }
 }

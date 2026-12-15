@@ -1,8 +1,9 @@
 # Build the Windows app and installer.
 #
-#   .\scripts\build_windows.ps1                       # builds, signs with a dev certificate
+#   .\scripts\build_windows.ps1                       # unsigned unless a certificate is set
+#   .\scripts\build_windows.ps1 -Pfx C:\cert.pfx -PfxPassword ...   # trusted Authenticode
+#   .\scripts\build_windows.ps1 -AllowSelfSigned      # local signing test only; not publishable
 #   .\scripts\build_windows.ps1 -SkipSign             # unsigned
-#   .\scripts\build_windows.ps1 -Pfx C:\cert.pfx -PfxPassword ...   # real Authenticode
 #
 # Requires Inno Setup 6+ (ISCC on PATH) and osslsigncode for signing.
 
@@ -13,7 +14,8 @@ param(
     [string]$Pfx = "",
     [string]$PfxPassword = "",
     [switch]$SkipFrontend,
-    [switch]$SkipSign
+    [switch]$SkipSign,
+    [switch]$AllowSelfSigned
 )
 
 $ErrorActionPreference = "Stop"
@@ -60,11 +62,21 @@ Remove-Item -Recurse -Force (Join-Path $root "dist\GridFinance") -ErrorAction Si
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
 
 $signFiles = @((Join-Path $root "dist\GridFinance\GridFinance.exe"))
-if (-not $SkipSign) {
+# A self-signed certificate is not trusted on other machines, and Windows and browsers
+# treat its signature as invalid rather than merely unknown, so releases stay unsigned
+# until a CA-issued certificate is supplied. -AllowSelfSigned is only for testing this path.
+$signEnabled = (-not $SkipSign) -and ($Pfx -or $AllowSelfSigned)
+if ($SkipSign) {
+    Write-Host "Signing skipped (-SkipSign)."
+} elseif (-not $signEnabled) {
+    Write-Warning "No signing certificate: building an unsigned installer. Pass -Pfx or set GRIDFINANCE_SIGN_PFX to sign with a trusted certificate."
+}
+
+if ($signEnabled) {
     $sign = @{ Files = $signFiles }
     if ($Pfx) { $sign.Pfx = $Pfx }
     if ($PfxPassword) { $sign.PfxPassword = $PfxPassword }
-    if (-not $Pfx) { $sign.AllowSelfSigned = $true }
+    if ($AllowSelfSigned) { $sign.AllowSelfSigned = $true }
     & (Join-Path $PSScriptRoot "sign_windows.ps1") @sign
     if ($LASTEXITCODE -ne 0) { throw "Signing the app failed." }
 }
@@ -76,11 +88,11 @@ if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed." }
 $installer = Get-ChildItem "dist\GridFinance-$Version-setup.exe" | Select-Object -First 1
 if (-not $installer) { throw "The installer was not produced." }
 
-if (-not $SkipSign) {
+if ($signEnabled) {
     $sign = @{ Files = @($installer.FullName) }
     if ($Pfx) { $sign.Pfx = $Pfx }
     if ($PfxPassword) { $sign.PfxPassword = $PfxPassword }
-    if (-not $Pfx) { $sign.AllowSelfSigned = $true }
+    if ($AllowSelfSigned) { $sign.AllowSelfSigned = $true }
     & (Join-Path $PSScriptRoot "sign_windows.ps1") @sign
     if ($LASTEXITCODE -ne 0) { throw "Signing the installer failed." }
 }
