@@ -140,6 +140,8 @@ ul, ol { margin: 0; }
   color: var(--muted);
   font-size: var(--fs-xs);
   font-weight: var(--fw-medium);
+  white-space: nowrap;
+  flex: none;
   transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
 }
 .seg button:hover { color: var(--fg); }

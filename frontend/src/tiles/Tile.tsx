@@ -4,7 +4,7 @@ import { money } from "../format";
 import { Icon, IconButton } from "../components/ui";
 import type { TileDef } from "../catalogue";
 import { bandsFor } from "../grid";
-import { boot, openPop, setTileConfig } from "../state";
+import { boot, openPop, openRef, setTileConfig } from "../state";
 import { ACCOUNT_SCOPED_FALLBACK } from "./scope";
 import { TileBody } from "./bodies";
 
@@ -40,9 +40,15 @@ function headNote(hook: string, data: WidgetData | null, ai: { provider: string;
   if (!data) return null;
   if (hook === "outgoing_ledger" && data.value !== null) return `Total ${money(-data.value)}`;
   if (hook === "incoming_ledger" && data.value !== null) return `Total ${money(data.value)}`;
+  // The calendar's body carries its empty state; repeating it in the header duplicates it.
+  if (hook === "bills_calendar") return Number(data.extra?.count ?? 0) > 0 ? data.note : null;
   if (hook.startsWith("ai_") || hook === "text_tile") return null;
   return data.note;
 }
+
+// Plan-only tiles whose empty state is fixed by adding a bill.
+const BILL_EMPTY = new Set(["due_soon", "incoming_ledger", "outgoing_ledger",
+  "upcoming_expenses", "subscription_list"]);
 
 // Tiles that hold lists scroll inside themselves (as in the mockup); the rest never show a scrollbar.
 const LISTY = new Set(["incoming_ledger", "outgoing_ledger", "upcoming_expenses", "subscription_list", "transactions_recent", "pending_categorisation", "rules_overview", "audit_log", "import_history", "accounts_overview", "month_table", "budget_pace", "budget_report", "budget_vs_actual", "savings_goals", "people_roster", "consumables", "top_merchants", "untracked_charges", "due_soon", "ai_insight", "ai_anomalies", "ai_goal_coach", "ai_renewal_advisor", "ai_tile_builder", "predicted_income", "spent", "gained", "notepad"]);
@@ -111,7 +117,10 @@ export function TileCard({ placed, def, result, editing, dragging, resizing, sty
       <div class="tile-body">
         {result?.error ? <div class="tile-err" role="alert">{result.error}</div>
           : !result ? <div class="tile-nodata"><span class="spin" /></div>
-          : !data ? <div class="tile-nodata">No data</div>
+          : !data ? <div class="tile-nodata" style={BILL_EMPTY.has(hook) ? { flexDirection: "column", gap: 6 } : undefined}>
+              <span>No data</span>
+              {BILL_EMPTY.has(hook) && <button class="link-btn" onClick={() => openRef({ kind: "new_item" })}>Add a recurring bill</button>}
+            </div>
           : <TileBody data={data} hook={hook} w={w} h={h} config={placed.config} />}
       </div>
       {handles}

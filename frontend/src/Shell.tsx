@@ -170,7 +170,7 @@ export function PageHead() {
   const sel = Object.entries(selections.value).find(([, v]) => v.selected || v.anchor);
   const clearFilters = () => { for (const k of Object.keys(selections.value)) setSelection(k, null); };
   const title = isCanvas ? c?.name ?? "Dashboard" : pageLabel(page.value);
-  const crumb = isCanvas ? "Workspace / Dashboard" : `${PAGES.find(([id]) => id === page.value)?.[2] ?? "01"} / ${title}`;
+  const crumb = isCanvas ? "Canvas" : `${PAGES.find(([id]) => id === page.value)?.[2] ?? "01"} / ${title}`;
   const meta = isCanvas
     ? `${period.value?.label ?? ""} · ${c?.widgets.length ?? 0} tile${(c?.widgets.length ?? 0) === 1 ? "" : "s"}`
     : page.value === "sheets" ? "Every transaction, filterable and exportable" : page.value === "pending" ? "Questions the assistant could not answer alone" : "Accounts, assistant, data and appearance";
@@ -205,6 +205,7 @@ export function PageHead() {
           <span class="grow" />
           {editing.value && <IconButton icon="renew" label="Undo layout change (Ctrl+Z)" disabled={layoutHistory.value.undo === 0} onClick={undoLayout} />}
           <Button kind="ghost" small onClick={() => (editing.value = !editing.value)}>{editing.value ? "Done" : "Edit layout"}</Button>
+          <Button onClick={() => openRef({ kind: "new_item" })}><Icon name="add" size={16} />Add bill</Button>
           <Button class="solid" onClick={(e) => openPop("addwidget", {}, e.currentTarget as HTMLElement)}><Icon name="add" size={16} />Add widget</Button>
           <IconButton icon="more" label="Canvas menu" menuTrigger
             onClick={(e) => { if (menu?.kind === "canvas") { setMenu(null); return; } const r = rect(e); setMenu({ x: r.right - 220, y: r.bottom + 8, kind: "canvas" }); }} />
@@ -220,6 +221,7 @@ export function PageHead() {
       {menu?.kind === "canvas" && c && (
         <Menu at={menu} onClose={() => setMenu(null)} items={[
           { label: editing.value ? "Done editing" : "Edit layout", hint: "Ctrl+E", onClick: () => (editing.value = !editing.value) },
+          { label: "Add bill…", onClick: () => openRef({ kind: "new_item" }) },
           { label: "Add widget…", onClick: () => openPop("addwidget", {}, document.querySelector('.view-actions [aria-label="Canvas menu"]')) },
           { label: "Rename…", onClick: () => (renaming.value = true) },
           { label: "Duplicate", onClick: async () => { const n = await api.post<{ id: string }>(`/api/canvases/${c.id}/duplicate`); await refresh(); selectCanvas(n.id); } },
@@ -266,6 +268,7 @@ export function Notifications({ pop }: { pop: Pop }) {
 
 interface Cmd { label: string; group: string; run: () => void }
 export const commands = (): Cmd[] => [
+  { label: "Add bill", group: "Plan", run: () => openRef({ kind: "new_item" }) },
   { label: "Add widget", group: "Canvas", run: () => openPop("addwidget", {}, document.querySelector('.view-actions [aria-label="Canvas menu"]')) },
   { label: "Edit layout", group: "Canvas", run: () => { page.value = "canvas"; editing.value = !editing.value; } },
   { label: "Open assistant", group: "Assistant", run: () => openAssistant() },

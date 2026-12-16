@@ -75,10 +75,22 @@ def _ledger_rows(ctx: HookContext, kind: str) -> list[Row]:
 
 @hook("hero_pl")
 def hero_pl(ctx: HookContext, config: dict) -> WidgetData | None:
-    """The loudest figure: the period's net, with the change that produced it."""
+    """The loudest figure: the period's net, with the change that produced it.
+
+    The plan is the primary figure when one exists. A store with transactions but no
+    plan yet would otherwise show a contradictory $0 net beside real account flows, so
+    the reconciled actual net is used until the first plan item is added.
+    """
     summary = _totals_summary(ctx)
     if summary.plan.count == 0 and not summary.has_actual:
         return None
+    use_actual = summary.plan.count == 0 and summary.has_actual
+    totals = summary.actual if use_actual else summary.plan
+    delta = summary.actual_delta.net if use_actual else summary.plan_delta.net
+    window = summary.window
+    points = window.points if window is not None else []
+    series = [(point.date, point.actual.net if use_actual else point.plan_net)
+              for point in points[-5:]]
     # Per-account actual net for the period, for the tile's account column.
     by_account: dict[str, float] = {}
     for txn in ctx.store.transactions:
@@ -88,14 +100,15 @@ def hero_pl(ctx: HookContext, config: dict) -> WidgetData | None:
                  "net": round(value, 2)}
                 for key, value in sorted(by_account.items(), key=lambda kv: -abs(kv[1]))]
     return widget_data(
-        summary.net,
-        delta=summary.plan_delta.net,
-        series=[(when, value) for when, value in summary.series] or None,
+        totals.net,
+        delta=delta,
+        series=series or None,
         note=summary.label,
-        income=summary.plan.income,
-        expenses=summary.plan.expenses,
+        income=totals.income,
+        expenses=totals.expenses,
         actual_net=summary.actual_net,
-        savings_rate=summary.savings_rate,
+        savings_rate=totals.savings_rate,
+        basis="actual" if use_actual else "plan",
         accounts=accounts,
     )
 

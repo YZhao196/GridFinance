@@ -193,7 +193,7 @@ disk until you rotate or remove it.
 python -m pytest
 ```
 
-The suite is Qt-free and needs no display. It currently runs 1,324 tests in about a minute.
+The suite is Qt-free and needs no display. It currently runs 1,328 tests in about a minute.
 CI (`.github/workflows/ci.yml`) runs it on Windows, then the frontend tests and build, and
 finally checks that the built frontend is committed and that a wheel ships a runnable app.
 `.github/workflows/macos.yml` runs the same backend suite on macOS and builds the DMG.

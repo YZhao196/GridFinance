@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Dashboard and chat fixes.** The Hero P&L now uses the reconciled actual net when no
+  plan exists, and labels planned versus actual figures and the per-account breakdown.
+  The AI chat tile wraps its controls cleanly, scrolls its suggestion chips, no longer
+  line-clamps messages, folds tool rounds into one named summary, exposes an *Open full
+  chat* control, and stores a visible fallback when a model returns no final text.
+- **Manual bill entry.** A new **Add bill** action in the canvas header, canvas menu and
+  command palette opens a plan-item form (expense monthly by default); empty plan tiles
+  and the bills calendar link to it. Bills are defined as plan items and appear in the
+  ledgers, Due soon and Bills calendar.
 - **Release builds are unsigned rather than self-signed.** `scripts/build_windows.ps1` no
   longer signs with a self-signed development certificate by default: without a CA-issued
   certificate it builds an unsigned installer, and signing with a certificate that does not

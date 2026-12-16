@@ -236,12 +236,16 @@ def send(
             reply_text = turn.text
 
         if not turn.tool_calls:
-            _persist(store, "assistant", turn.text, thinking=turn.thinking,
+            # An empty final answer still gets a visible row; otherwise the tile shows
+            # tool rounds and then silence.
+            _persist(store, "assistant", turn.text or "(the model returned no text)",
+                     thinking=turn.thinking,
                      raw=turn.raw if isinstance(turn.raw, list) else None, now=moment)
             break
         if final:
             # Do not record a tool call that will never receive its result.
-            _persist(store, "assistant", turn.text, thinking=turn.thinking,
+            _persist(store, "assistant", turn.text or "(the model returned no text)",
+                     thinking=turn.thinking,
                      raw=turn.raw if isinstance(turn.raw, list) else None, now=moment)
             break
 

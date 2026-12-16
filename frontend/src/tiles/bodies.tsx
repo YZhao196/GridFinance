@@ -8,7 +8,7 @@ import { Banner, Button, Chip, DataGrid, Empty, Icon, IconButton, Markdown, Menu
 import { EM, longDate, money, monthLabel, pct, shortDate, signClass, MINUS } from "../format";
 import { bandsFor, hPx } from "../grid";
 import { countTo } from "../motion";
-import { askAssistant, boot, closePop, errorText, openPop, openRef, page, refresh, run, selections, setPeriod, setSelection, setTileConfig, sheetFilter, toast, lens, anchor } from "../state";
+import { askAssistant, boot, closePop, errorText, openAssistant, openPop, openRef, page, refresh, run, selections, setPeriod, setSelection, setTileConfig, sheetFilter, toast, lens, anchor } from "../state";
 import { NotesEditor } from "../surfaces/Notes";
 
 export interface BodyProps {
@@ -92,7 +92,7 @@ function HeroPL({ data: d, config, w, h, hook }: BodyProps) {
   }
   const figure = (
     <div class="col" style={{ gap: 10 }}>
-      {b.wide && <span class="label">Net this period</span>}
+      {!b.compact && <span class="label">{d.extra.basis === "actual" ? "Actual net this period" : "Planned net this period"}</span>}
       {view === "in_out" ? <div class="col" style={{ gap: 2 }}><Fig v={inc} cls="h3" sign={1} /><Fig v={-out} cls="h3" sign={-1} /></div>
         : view === "trend" && d.has_series ? <LineChart points={points(d)} height={Math.max(60, hPx(h) - 110)} axis={false} />
         : <Fig v={d.value} cls={b.wide ? "hero" : "h4"} plus />}
@@ -117,6 +117,7 @@ function HeroPL({ data: d, config, w, h, hook }: BodyProps) {
       <div class="row" style={{ gap: 24, alignItems: "stretch", flex: 1, minHeight: 0 }}>
         <div class="col" style={{ gap: 8, flex: "none" }}>{figure}</div>
         <div class="col grow" style={{ gap: 10, paddingLeft: 20, borderLeft: "1px solid var(--border-tile)", minWidth: 0 }}>
+          <span class="label">Actual by account</span>
           {shown.map((x) => (
             <button class="col link-btn" style={{ gap: 2, color: "inherit", alignItems: "flex-start", textAlign: "left" }} key={x.id}
               title={`Show only ${x.name}`} onClick={() => setTileConfig(hook, { account: x.id })}>
@@ -307,7 +308,12 @@ function BillsCalendar({ data: d, w, h }: BodyProps) {
   const calRef = useRef<HTMLDivElement>(null);
   useReveal(calRef, dataSig(d.extra.month, days.map((x) => [x.date, x.total])), days.length > 0);
   if (!y) return <Empty>{d.note ?? "No bills this month"}</Empty>;
-  if (!days.length) return <Empty>No bills this month</Empty>;
+  if (!days.length) return (
+    <div class="col" style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 8 }}>
+      <Empty>No bills this month</Empty>
+      <button class="link-btn" onClick={() => openRef({ kind: "new_item" })}>Add a recurring bill</button>
+    </div>
+  );
   const by = new Map(days.map((x) => [x.date, x]));
   const first = new Date(y, m - 1, 1);
   const offset = (first.getDay() + 6) % 7;
@@ -812,16 +818,45 @@ function AIChat({ h }: BodyProps) {
   const shown = msgs.filter((m) => m.role !== "tool");
   const lastUser = [...shown].reverse().find((m) => m.role === "user");
   const visible = shown.slice(-40);
+  // Tool-call rounds are stored as separate empty assistant turns; fold them into the
+  // answer they produced so the tile shows one "Used N tools" line, not empty bubbles.
+  type DisplayTurn = { role: "user"; m: ChatMsg } | { role: "assistant"; m?: ChatMsg; calls: any[]; thinking: string };
+  const turns: DisplayTurn[] = [];
+  let pendingCalls: any[] = [];
+  let pendingThinking: string[] = [];
+  for (const m of visible) {
+    if (m.role === "user") {
+      if (pendingCalls.length || pendingThinking.length) {
+        turns.push({ role: "assistant", calls: pendingCalls, thinking: pendingThinking.join("\n\n") });
+        pendingCalls = []; pendingThinking = [];
+      }
+      turns.push({ role: "user", m });
+      continue;
+    }
+    if ((m.tool_calls ?? []).length) pendingCalls.push(...m.tool_calls);
+    if (m.thinking) pendingThinking.push(m.thinking);
+    if (m.content.trim()) {
+      turns.push({ role: "assistant", m, calls: pendingCalls, thinking: pendingThinking.join("\n\n") });
+      pendingCalls = []; pendingThinking = [];
+    }
+  }
+  if (pendingCalls.length || pendingThinking.length) {
+    turns.push({ role: "assistant", calls: pendingCalls, thinking: pendingThinking.join("\n\n") });
+  }
+  const toolNames = (calls: any[]) =>
+    [...new Set(calls.map((c) => c?.name ?? c?.function?.name).filter(Boolean))].join(", ");
   return (
     <div class="col" style={{ gap: 10, flex: 1, minHeight: 0 }}>
-      <div class="row" style={{ gap: 6 }}>
-        <button class="chat-model" data-menu-trigger="1" title="Model and effort"
+      <div class="chat-head">
+        <button class="chat-model" data-menu-trigger="1" title={`Model and effort · ${b.ai.provider || "no provider"} · ${b.ai.model || "no model"}`}
           onClick={(e) => { if (modelMenu) { setModelMenu(null); return; } setMenu(null); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setModelMenu({ x: r.left, y: r.bottom + 4 }); }}>
-          <span class="dot" style={{ background: "var(--purple)", width: 6, height: 6 }} /><span class="mono">{b.ai.model || "no model"}</span>
+          <span class="dot" style={{ background: "var(--purple)", width: 6, height: 6 }} /><span class="mono ell">{b.ai.model || "no model"}</span>
         </button>
-        <ModeSeg />
-        <span class="grow" />
-        <IconButton icon="more" label="Chat options" menuTrigger onClick={(e) => { if (menu) { setMenu(null); return; } setModelMenu(null); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: r.right - 200, y: r.bottom + 4 }); }} />
+        <div class="chat-head-actions">
+          <IconButton icon="maximize" label="Open full chat" onClick={() => openAssistant()} />
+          <IconButton icon="more" label="Chat options" menuTrigger onClick={(e) => { if (menu) { setMenu(null); return; } setModelMenu(null); const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); setMenu({ x: r.right - 200, y: r.bottom + 4 }); }} />
+        </div>
+        <div class="chat-mode"><ModeSeg /></div>
       </div>
       {modelMenu && <Menu at={modelMenu} onClose={() => setModelMenu(null)} items={[
         { label: `${b.ai.provider || "No provider"} · ${b.ai.model || "no model"}`, disabled: true },
@@ -834,6 +869,8 @@ function AIChat({ h }: BodyProps) {
         { label: "Change provider or model…", onClick: () => openPop("settings", { section: "Assistant" }) },
       ]} />}
       {menu && <Menu at={menu} onClose={() => setMenu(null)} items={[
+        { label: "Open full chat", onClick: () => openAssistant() },
+        { label: "", divider: true },
         { label: "New chat", disabled: !msgs.length, reason: "No conversation yet", onClick: () => ask("Start a new chat?", "Clears this conversation. Changes already applied to your ledger stay.", "New chat", async () => { await api.del("/api/chat"); setMsgs([]); refresh(); toast("New chat"); }, true) },
         { label: "Copy conversation", disabled: !msgs.length, reason: "No conversation yet", onClick: () => copy(msgs.map((m) => `${m.role === "user" ? "You" : "Assistant"}: ${m.content}`).join("\n\n")) },
         { label: toolsOpen ? "Hide tools" : "Manage tools", onClick: openTools },
@@ -852,34 +889,41 @@ function AIChat({ h }: BodyProps) {
       )}
       <Proposals />
       <div ref={logRef} class="col grow" style={{ gap: 12, overflowY: "auto", minHeight: 0 }}>
-        {visible.length === 0 && !busy && <div class="sec" style={{ fontSize: 14 }}>Ask about your money. Answers come from your ledger.</div>}
-        {visible.map((m) => m.role === "user" ? (
-          <div class="chat-user" key={m.id}>
-            <Markdown text={m.content} />
+        {turns.length === 0 && !busy && <div class="sec" style={{ fontSize: 14 }}>Ask about your money. Answers come from your ledger.</div>}
+        {turns.map((t, i) => t.role === "user" ? (
+          <div class="chat-user" key={t.m.id}>
+            <Markdown text={t.m.content} />
             <div class="row" style={{ gap: 6, justifyContent: "flex-end" }}>
-              <button class="link-btn" disabled={busy} onClick={() => editMessage(m)}>Edit</button>
-              <button class="link-btn" onClick={() => copy(m.content)}>Copy</button>
-              <button class="link-btn" disabled={busy} onClick={() => removeMessage(m.id)}>Delete</button>
+              <button class="link-btn" disabled={busy} onClick={() => editMessage(t.m)}>Edit</button>
+              <button class="link-btn" onClick={() => copy(t.m.content)}>Copy</button>
+              <button class="link-btn" disabled={busy} onClick={() => removeMessage(t.m.id)}>Delete</button>
             </div>
           </div>
         ) : (
-          <div class="chat-ai" key={m.id}>
-            {(m.tool_calls ?? []).length > 0 && (
-              <details class="disc"><summary>Used {(m.tool_calls ?? []).length} tool{(m.tool_calls ?? []).length === 1 ? "" : "s"}</summary><pre>{JSON.stringify(m.tool_calls, null, 2)}</pre></details>
+          <div class="chat-ai" key={t.m?.id ?? `turn-${i}`}>
+            {t.calls.length > 0 && (
+              <details class="disc">
+                <summary>Used {t.calls.length} tool{t.calls.length === 1 ? "" : "s"}{toolNames(t.calls) ? ` · ${toolNames(t.calls)}` : ""}</summary>
+                <pre>{JSON.stringify(t.calls, null, 2)}</pre>
+              </details>
             )}
-            {m.thinking && <details class="disc"><summary>Thinking</summary><pre>{m.thinking}</pre></details>}
-            {m.content.trim() && <Markdown text={m.content} />}
-            <div class="row" style={{ gap: 6 }}>
-              <button class="link-btn" onClick={() => copy(m.content)}>Copy</button>
-              <button class="link-btn" disabled={busy} onClick={() => retryMessage(m)}>Retry</button>
-              <button class="link-btn" disabled={busy} onClick={() => removeMessage(m.id)}>Delete</button>
-            </div>
+            {t.thinking && <details class="disc"><summary>Thinking</summary><pre>{t.thinking}</pre></details>}
+            {t.m?.content.trim()
+              ? <Markdown text={t.m.content} />
+              : !t.m && <span class="label">No reply was saved. <button class="link-btn" onClick={() => openAssistant()}>Open the full chat</button></span>}
+            {t.m && (
+              <div class="row" style={{ gap: 6 }}>
+                <button class="link-btn" onClick={() => t.m && copy(t.m.content)}>Copy</button>
+                <button class="link-btn" disabled={busy} onClick={() => t.m && retryMessage(t.m)}>Retry</button>
+                <button class="link-btn" disabled={busy} onClick={() => t.m && removeMessage(t.m.id)}>Delete</button>
+              </div>
+            )}
           </div>
         ))}
         {busy && <div class="row" style={{ gap: 8 }}><span class="spin" /><span class="label">Working on it</span><button class="link-btn" onClick={stop}>Stop</button></div>}
         {err && <div class="label" style={{ color: "var(--negative)" }}>{err}</div>}
       </div>
-      <div class="row" style={{ gap: 6, overflow: "hidden", flex: "none" }}>
+      <div class="chat-starters">
         {starters.map((s) => <button class="suggest" key={s} disabled={!ready || busy} onClick={() => send(s)}>{s}</button>)}
       </div>
       <div class="label" style={{ flex: "none" }}>AI can be wrong; not financial advice.</div>

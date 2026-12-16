@@ -3,6 +3,7 @@ from datetime import date, datetime
 
 import pytest
 
+from finance_tool.engine import ledger as led
 from finance_tool.engine import review
 from finance_tool.hooks import cache as hc
 from finance_tool.hooks import library
@@ -807,3 +808,24 @@ def test_the_audit_tile_shows_newest_first():
     assert data.rows[0].detail == "mcp · n1"
     assert data.rows[0].reference["kind"] == "audit"
     assert data.extra["entries"] == 2
+
+
+def test_the_hero_falls_back_to_actual_net_when_there_is_no_plan(store):
+    store.doc.items.clear()
+    view = store.view()
+    context = HookContext(store=view, lens="month", start=OCTOBER[0], end=OCTOBER[1],
+                          label="October 2026", today=TODAY)
+    actual = led.actual_totals(view, OCTOBER)
+
+    data = library.hero_pl(context, {})
+
+    assert data.value == pytest.approx(actual.net)
+    assert data.extra["basis"] == "actual"
+    assert data.extra["income"] == pytest.approx(actual.income)
+    assert data.extra["expenses"] == pytest.approx(actual.expenses)
+
+
+def test_the_hero_labels_a_real_plan_as_the_plan_basis(ctx):
+    data = library.hero_pl(ctx, {})
+
+    assert data.extra["basis"] == "plan"

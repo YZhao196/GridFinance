@@ -122,27 +122,80 @@ function Occurrence({ item, date, reload }: { item: any; date: string; reload: (
 const people = new Map<string, string>();
 const personLabel = (id: string) => people.get(id) ?? id;
 
+const itemFields = (): F[] => [
+  { k: "name", label: "Name", t: "text" },
+  { k: "type", label: "Type", t: "select", opts: [{ id: "expense", label: "Expense" }, { id: "income", label: "Income" }] },
+  { k: "amount", label: "Amount", t: "num" },
+  { k: "category", label: "Category", t: "select", opts: [{ id: "", label: "None" }, ...cats()] },
+  { k: "recurrence", label: "Repeats", t: "select", opts: RECURRENCE, get: (d) => d.recurrence?.rrule ?? "", set: (d, v) => ({ ...d, recurrence: v ? { rrule: v } : null }), help: "Other schedules are kept as they are." },
+  { k: "start", label: "Starts", t: "date" },
+  { k: "end", label: "Ends", t: "date" },
+  { k: "due", label: "Due day", t: "text", help: "Day of month, or a date" },
+  { k: "priority", label: "Priority", t: "num" },
+  { k: "tags", label: "Tags", t: "tags" },
+  { k: "subscription", label: "Subscription", t: "bool" },
+  { k: "note", label: "Note", t: "area" },
+];
+
 function ItemEditor({ r, close }: { r: Ref; close: () => void }) {
   const [version, setVersion] = useState(0);
   useEffect(() => { api.get<{ rows: any[] }>("/api/e/people").then((x) => x.rows.forEach((p) => people.set(p.id, p.name))); }, []);
-  const fields: F[] = [
-    { k: "name", label: "Name", t: "text" },
-    { k: "type", label: "Type", t: "select", opts: [{ id: "expense", label: "Expense" }, { id: "income", label: "Income" }] },
-    { k: "amount", label: "Amount", t: "num" },
-    { k: "category", label: "Category", t: "select", opts: [{ id: "", label: "None" }, ...cats()] },
-    { k: "recurrence", label: "Repeats", t: "select", opts: RECURRENCE, get: (d) => d.recurrence?.rrule ?? "", set: (d, v) => ({ ...d, recurrence: v ? { rrule: v } : null }), help: "Other schedules are kept as they are." },
-    { k: "start", label: "Starts", t: "date" },
-    { k: "end", label: "Ends", t: "date" },
-    { k: "due", label: "Due day", t: "text", help: "Day of month, or a date" },
-    { k: "priority", label: "Priority", t: "num" },
-    { k: "tags", label: "Tags", t: "tags" },
-    { k: "subscription", label: "Subscription", t: "bool" },
-    { k: "note", label: "Note", t: "area" },
-  ];
+  const fields = itemFields();
   return (
     <EntityForm key={version} table="items" id={String(r.id)} fields={fields} noun="item" onChange={close}
       top={(d, reload) => <>{r.date && <Occurrence item={d} date={String(r.date)} reload={() => { reload(); }} />}</>}
       extra={(d, set) => <PeopleShare d={d} set={set} />} />
+  );
+}
+
+/** A blank plan item, defaulting to a monthly expense: the Add bill flow. */
+function NewItemEditor({ close }: { close: () => void }) {
+  const [d, setD] = useState<any>(() => ({
+    name: "", type: "expense", amount: null, category: "",
+    recurrence: { rrule: "FREQ=MONTHLY" }, start: boot.value?.today ?? "", end: null,
+    due: "", priority: 0, tags: [], subscription: false, note: "",
+  }));
+  const [err, setErr] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const fields = itemFields();
+  const set = (k: string, v: any) => setD((x: any) => ({ ...x, [k]: v }));
+  const save = async () => {
+    const name = String(d.name ?? "").trim();
+    if (!name) { setErr("Give the bill a name."); return; }
+    const amount = Number(d.amount);
+    if (!Number.isFinite(amount) || amount <= 0) { setErr("Enter an amount above zero."); return; }
+    setSaving(true); setErr(null);
+    try {
+      await api.post("/api/e/items", {
+        ...d, name, amount,
+        recurrence: d.recurrence?.rrule ? { rrule: d.recurrence.rrule } : null,
+        start: d.start || null, end: d.end || null,
+        due: d.due ? String(d.due).trim() : null,
+      });
+      await refresh();
+      toast("Bill added");
+      close();
+    } catch (e) { setErr(errorText(e)); }
+    finally { setSaving(false); }
+  };
+  return (
+    <>
+      <PopBody>
+        <div class="label">A bill is a plan item. It appears in the ledgers, Due soon and the Bills calendar; it does not move money.</div>
+        {err && <Banner kind="err">{err}</Banner>}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          {fields.map((f) => (
+            <div key={f.k} style={{ gridColumn: f.t === "area" || f.t === "tags" || f.t === "bool" ? "1 / -1" : undefined }}>
+              <FieldRow f={f} d={d} set={(v) => (f.set ? setD(f.set(d, v)) : set(f.k, v))} />
+            </div>
+          ))}
+        </div>
+      </PopBody>
+      <div class="pop-foot">
+        <Button kind="ghost" onClick={close}>Cancel</Button><span class="spacer" />
+        <Button kind="primary" disabled={saving} onClick={save}>{saving ? "Saving" : "Save bill"}</Button>
+      </div>
+    </>
   );
 }
 
@@ -189,6 +242,7 @@ function PersonEditor({ r, close }: { r: Ref; close: () => void }) {
 
 const EditorByKind: Record<string, (p: { r: Ref; close: () => void }) => any> = {
   item: ItemEditor,
+  new_item: ({ close }) => <NewItemEditor close={close} />,
   transaction: TransactionEditor,
   person: PersonEditor,
   consumable: ({ r, close }) => <EntityForm table="tracker" id={String(r.id)} noun="consumable" onChange={close} fields={[{ k: "name", label: "Name", t: "text" }, { k: "quantity", label: "Quantity left", t: "num" }, { k: "per_use_amount", label: "Cost per use", t: "num" }, { k: "purchased_on", label: "Purchased on", t: "date" }]}
@@ -257,7 +311,7 @@ function AuditDetail({ r }: { r: Ref }) {
   return <PopBody><div class="card"><div class="row"><b>{e.action}</b><span class="grow" /><Chip kind={e.actor === "ai" ? "ai" : ""}>{({ user: "You", ai: "AI", mcp: "MCP" } as any)[e.actor] ?? e.actor}</Chip></div><div class="label">{e.at ? new Date(e.at).toLocaleString("en-AU") : ""}</div><div>Target: <span class="mono">{e.target || "—"}</span></div><div class="sec">{e.detail || "No further detail."}</div></div></PopBody>;
 };
 
-const TITLES: Record<string, string> = { item: "Item", transaction: "Transaction", person: "Person", consumable: "Consumable", category: "Budget", goal: "Goal", charge: "Untracked charge", suggestion: "Rule suggestion", review: "Review", account: "Account", rule: "Rule", tile: "Custom tile", audit: "Audit entry" };
+const TITLES: Record<string, string> = { item: "Item", new_item: "Add bill", transaction: "Transaction", person: "Person", consumable: "Consumable", category: "Budget", goal: "Goal", charge: "Untracked charge", suggestion: "Rule suggestion", review: "Review", account: "Account", rule: "Rule", tile: "Custom tile", audit: "Audit entry" };
 
 /** The one editor popout: it picks its surface from `reference.kind`. */
 export function EditorPop({ pop }: { pop: Pop }) {

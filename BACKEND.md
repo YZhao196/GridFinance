@@ -17,7 +17,7 @@ Read alongside `design-doc.md`, which is the specification, and `FRONTEND.md`, w
 interaction spec. This document describes what was *built*: the same decisions, plus the
 parts the spec left open, plus the traps that cost time.
 
-**Sizes.** 20.5k lines of backend / 62 files; 15.1k lines of tests. **1,324 tests collected**,
+**Sizes.** 20.5k lines of backend / 62 files; 15.1k lines of tests. **1,328 tests collected**,
 2 skipped (POSIX file-mode and non-Windows path checks that cannot run on Windows). No
 `ui/`.
 

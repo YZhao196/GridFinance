@@ -602,6 +602,30 @@ def test_hero_reports_each_accounts_net_for_the_period(server):
     assert accounts[0]["name"] == "Everyday" and accounts[0]["net"] < 0
 
 
+def test_a_bill_can_be_created_through_the_items_route(server):
+    created = ok(server, "POST", "/api/e/items", {
+        "name": "Internet", "type": "expense", "amount": 79,
+        "start": "2026-10-05", "recurrence": {"rrule": "FREQ=MONTHLY;BYMONTHDAY=5"},
+        "category": "Utilities", "subscription": True,
+    })
+    assert created["id"]
+    stored = ok(server, "GET", f"/api/e/items/{created['id']}")
+    assert stored["name"] == "Internet"
+    assert stored["recurrence"] == {"rrule": "FREQ=MONTHLY;BYMONTHDAY=5"}
+
+
+def test_an_empty_final_answer_is_stored_as_a_visible_fallback(server, with_provider):
+    from finance_tool.llm.base import AssistantTurn, ToolCall
+    with_provider(FakeProvider([
+        AssistantTurn("", tool_calls=[ToolCall("c1", "get_finance_context", {})]),
+        AssistantTurn(""),
+    ]))
+    history = ok(server, "POST", "/api/chat", {"message": "anything"})
+    last = history["messages"][-1]
+    assert last["role"] == "assistant"
+    assert last["content"].strip(), "the tile never ends on an empty assistant row"
+
+
 def test_ask_first_queues_a_write_until_the_user_approves_it(server, with_provider):
     from finance_tool.llm.base import AssistantTurn, ToolCall
     ok(server, "PATCH", "/api/settings", {"ai_writes": True, "ai_confirm": True})
