@@ -95,20 +95,18 @@ what they will do.
 
 | | |
 |---|---|
-| **Width** | 76px at rest. Collapses to 0 on `Ctrl+\`. |
-| **Contents** | One entry per canvas, in the user's order, then a `+` (create). A 1px `BORDER` separator follows, then **Spreadsheets**, **Pending**, **Settings**, pinned to the bottom. |
-| **Entry** | 44px tall, 8px horizontal inset. An icon from the theme's set, 20px, above a caption in `label-01`, centred, one line, ellipsised. |
+| **Width** | 248px at rest (`--w-rail`). The sidebar button in the rail header collapses it to 64px (`--w-rail-collapsed`), icons only. There is no keyboard shortcut for it. |
+| **Contents** | A header (brand and the collapse button), a **Canvases** group with one entry per canvas, in creation order, then *Add canvas*; a **Workspace** group with the page entries (**Spreadsheets**, **Pending** and the other pages); **Settings** pinned to the foot. |
+| **Entry** | 32px tall (`--h-rail-item`), a 16px icon, then the name on one line, ellipsised, with a count on the right: the canvas's tile count, or the number of pending reviews on **Pending**. |
 | **Caption** | The canvas name **as the user typed it** — never transformed, never uppercased. |
 | **Icon** | Chosen from the canvas *name* by keyword (`Bills` → receipt, `Runway` → trend). A name with no keyword gets a generic grid. |
-| **Active** | `BG_SELECTED` fill, `RADIUS_MEDIUM`, a 2px `PRIMARY` accent bar on the left edge, caption and icon in `TEXT`. |
-| **Hover** | `BG_HOVER` fill, ink one step brighter. |
-| **Focus** | The 2px `FOCUS` ring, inset 8px, drawn around the entry. |
-| **Reorder** | Drag an entry vertically. The insertion point is shown as a 2px `PRIMARY` line between entries. Reorder commits on drop, one write. |
-| **Right-click** | Opens a popout: Rename…, Duplicate, Delete. Delete is **disabled with a reason in the item** when it is the last canvas. |
-| **Keyboard** | `Tab` reaches the rail; `↑`/`↓` walk entries and *select* as they go; `Enter` activates. |
-| **Separator** | 1px `BORDER`, full rail width minus 16px inset, `spacing-03` (8px) above and below. It is not draggable and not a drop target. |
-| **Fixed entries** | **Spreadsheets** opens the Sheets page (every transaction), **Pending** opens the review queue, **Settings** opens the settings popout. Their icons are a table, a clock with a question mark, and a gear. They cannot be renamed, reordered or deleted; the canvas reorder above the separator never moves them. |
-| **Counts** | The rail does not carry counters. The one count in the chrome is the notification bell (§2.4), which reports the same pending work. |
+| **Active** | `aria-current="page"`: a filled background, ink at full strength, and a 2px accent bar on the left edge. |
+| **Hover** | A hover fill, ink one step brighter. |
+| **Order** | Canvases appear in the order the API returns them. There is no drag-to-reorder in the UI (the `POST /api/canvases/<id>/move` endpoint exists but nothing calls it). |
+| **Canvas actions** | Rename…, Duplicate and Delete are in the canvas menu in the view head, not on the rail entry. Delete is **disabled with a reason in the item** when it is the last canvas. |
+| **Keyboard** | Entries are buttons: `Tab` reaches them and `Enter` / `Space` activates. |
+| **Fixed entries** | **Spreadsheets** opens the Sheets page (every transaction), **Pending** opens the review queue, **Settings** opens the settings page. They cannot be renamed, reordered or deleted. |
+| **Counts** | The counts above are the only ones on the rail. The notification bell (§2.4) reports the same pending work. |
 
 ### 2.2 The app header
 
@@ -463,7 +461,7 @@ from a spreadsheet of the same rows is a bug in the reader's head.
 
 ## 6. The catalogue
 
-50 widgets. Each has one `@hook("id")` for its data; the chat, notepad and text tiles also
+52 widgets. Each has one `@hook("id")` for its data; the chat, notepad and text tiles also
 accept input, and custom tiles run their own saved query. **Bands are composition, not
 scaling** — a widget listed at Compact and Wide refers to two layouts.
 
@@ -513,6 +511,8 @@ Floors below are the smallest span at which the widget still says something true
 | **Cumulative savings** | `cumulative_savings` | S / W / F | 4×3 | An area chart of running savings across the period, from `extra.series`. |
 | **Savings record** | `savings_record` | W / F | 8×3 | Total saved, average, best month, months tracked. |
 | **Spend by tag** | `spend_by_tag` | S / W | 4×3 | A tag breakdown, `SERIES` ramp, largest first. Clicking a tag opens every transaction carrying it. |
+| **Period summary** | `period_summary` | — | 8×4 | In / Out / Net for the period, with the change against the previous period (`extra`: plan and actual income and expenses, previous-period figures). |
+| **Spending calendar** | `spending_calendar` | — | 8×6 | A month of daily spend, with the plan's bills marked on their day. |
 | **Daily spend** | `daily_spend` | S / W | 4×3 | A day-resolution bar series with `extra.peak` marked. Hovering a bar shows the date and amount. |
 | **Top merchants** | `top_merchants` | S / W / T | 4×3 | The period's largest merchants by spend, with transaction counts. Clicking a row opens the Sheets page filtered to that merchant. Transfer rows are excluded. |
 | **Budget report** | `budget_report` | W / F | 8×4 | The full budget-vs-actual detail as a data grid: category, planned, actual, coverage. Rows open the category. |
@@ -576,13 +576,14 @@ One surface per kind, and the frontend must not invent a second path to any of t
 
 ### 6.6 The tile index
 
-All 50 tiles, in menu order within each home. The P&L, Goals, People and Consumables merges are applied. `●` marks a
+All 52 tiles, in menu order within each home. The P&L, Goals, People and Consumables merges are applied. `●` marks a
 same-data merge candidate, `○` an arguable one; they are recorded so the decision can be
 made later without re-reading the catalogue.
 
 | Tile | Hook | Menu category | Home | Merge candidate |
 |---|---|---|---|---|
 | Hero P&L | `hero_pl` | Cash flow | Glance | |
+| Period summary | `period_summary` | Cash flow | Glance | |
 | Incoming ledger | `incoming_ledger` | Cash flow | Glance | |
 | Outgoing ledger | `outgoing_ledger` | Cash flow | Glance | |
 | Spent | `spent` | Cash flow | Glance | |
@@ -602,6 +603,7 @@ made later without re-reading the catalogue.
 | People | `people_roster` | People & shared | Glance | |
 | Consumables | `consumables` | People & shared | Glance | |
 | Predicted income | `predicted_income` | Cash flow | Glance | |
+| Spending calendar | `spending_calendar` | Spending | Glance | |
 | Net worth | `net_worth` | Savings & net worth | Glance | |
 | Accounts | `accounts_overview` | Savings & net worth | Glance | |
 | Budget pace | `budget_pace` | Budgets | Glance | ● → Budget group |
@@ -642,7 +644,6 @@ made later without re-reading the catalogue.
 | `Ctrl+K` | Command palette |
 | `Ctrl+F` | Search, across all canvases |
 | `Ctrl+E` | Toggle edit mode |
-| `Ctrl+\` | Collapse / expand the rail |
 | `Ctrl+.` | Open the notifications popout from the bell |
 | `Ctrl+Shift+C` | Open the assistant chat |
 | `Ctrl+I` | Open the import popout |
@@ -651,7 +652,7 @@ made later without re-reading the catalogue.
 | `Tab` / `Shift+Tab` | Next / previous field. **A ledger row tabs straight into its amount.** |
 | `Enter` | Activate: open the focused row, commit a field |
 | `Escape` | Close the popout; else clear the filter; else exit edit mode. In that order. |
-| `Delete` / `Backspace` | Delete the selected rows — **with a confirmation** |
+| `Delete` | Delete the selected rows — **with a confirmation** |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | Undo / redo a grid edit |
 
 Non-negotiables:
@@ -769,7 +770,7 @@ point so the builder never has to guess how a control is wired.
 | **General** | Currency (disabled after any account or transaction exists, with the reason), default lens, animations, notes. | `Settings`, `store.notes` |
 | **Accounts** | Account rows: name, kind, currency, balance, masked number, provider. *Add account* (name, kind, currency, opening balance), edit, archive. | `store.accounts` |
 | **Feeds** | Redbark only: enabled, API key (masked; Replace/Remove), include pending, poll minutes, *Sync now*, last sync result, reconnect-required state. | `run_sync`, `Secrets.feed_redbark` |
-| **Assistant** | Provider, model, effort, base URL, key (masked) with *Test key*, status line, *Allow ledger edits* toggle, review threshold (0–100%), *Edit profile*. With **Ollama**, the key fields are hidden, a *List models* action reads `/api/tags`, and a base URL with or without `/v1` is accepted. | `llm.factory.resolve/provider_status/test_key/list_models`, `Settings.ai_*` |
+| **Assistant** | Provider, model, effort, base URL, key (masked) with *Test key*, status line, *What the assistant may change* (Read-only / Ask first / Auto), *Allow full SQL queries* toggle, review threshold (0–100%), *Edit profile*. With **Ollama**, the key fields are hidden, a *List models* action reads `/api/tags`, and a base URL with or without `/v1` is accepted. | `llm.factory.resolve/provider_status/test_key/list_models`, `Settings.ai_*` |
 | **Categorisation** | *Classify pending now* (needs a provider), *Find transfers* (§11.5), rule count with a link to Records, transfer-detection explanation. | `engine.classify`, `engine.transfers` |
 | **Data** | Inbox path and interval, *Scan now*, *Export all*, exports folder, *Import history*, backups/revisions, *Export JSON*, *Migrate from AFM* (§11.9). | `intake`, `exports`, `store.revisions/restore/export_json`, `migrate_afm` |
 | **Devices** | Tailscale state with the install/connect explanation, *Sync layouts on this tailnet*, listen port and address, device name, *Show key* / *Rotate key* with copy, *Use another device's key*, the tailnet peer list with each peer's *Sync*, *Sync with every device*, and the last result. The key is write-only until *Show key* is pressed; it is never part of bootstrap. | `layout_sync`, `Settings.layout_sync_*`, `Secrets.layout_sync` |
@@ -1026,12 +1027,12 @@ calls it.
 |---|---|---|
 | **0 — Shell** | App entry, theme module, store load, nav rail, header, empty canvas, palette skeleton. | The app opens an existing store, shows canvases and the header, and `tests/test_layering.py` still proves no Qt below `ui/`. |
 | **1 — Grid and tiles** | square 40px dot grid, tile cards, bands, drag/resize, edit mode, tile menu, hook cache. | Every catalogue hook renders at one dot or more; a snap moves exactly one dot; a restart restores the layout exactly. |
-| **2 — Core tiles** | Glance and Depth catalogues, data grids, empty/No data states, account and period selectors. | All 50 tiles exist; transfers are absent; account/period scoping matches the hooks; a `rows=[]` note renders, never a blank frame. |
+| **2 — Core tiles** | Glance and Depth catalogues, data grids, empty/No data states, account and period selectors. | All 52 tiles exist; transfers are absent; account/period scoping matches the hooks; a `rows=[]` note renders, never a blank frame. |
 | **3 — Editors and chrome** | Reference popouts, inline grid editing, command palette/search, notifications, keyboard map. | Every `reference` kind opens one surface; every mouse action has a keyboard path; focus is always visible. |
 | **4 — Review and settings** | Pending page, Settings sections, Import/inbox, transfers. | A review can be assigned, skipped and made into a rule; an import reports read/skipped/duplicates; a transfer can be found and filed; settings apply immediately and secrets never echo. |
 | **5 — AI** | Chat popout, six AI tiles, custom tiles and Tile builder, canvas context. | Chat renders markdown and Thinking; no canvas render calls a provider; a custom tile can be created, run, and survives restart; write-gated actions refuse with the reason. |
 | **6 — Records and integration** | Import history, rules, audit, SQL console, exports/profile, API/MCP/PIN cards, migration. | SQL is read-only and refuses writes; export writes FY files; PIN sets/removes; a dry run reports problems; a real migration verifies counts and totals. |
-| **7 — Hardening** | Accessibility pass, empty/error audit, packaging, performance. | AA on every token pairing; no string without sentence case; 50 tiles render in under the agreed budget; the built app starts from a clean data folder. |
+| **7 — Hardening** | Accessibility pass, empty/error audit, packaging, performance. | AA on every token pairing; no string without sentence case; 52 tiles render in under the agreed budget; the built app starts from a clean data folder. |
 
 **Performance budget** (reference machine, 20,000 transactions): cold start under 2s; canvas
 switch under 100ms with warm hooks; a hook recompute that changes one tile under 50ms;
@@ -1062,7 +1063,7 @@ Run against a copy of a real store before calling the build done.
 ## Appendix H — Definition of done
 
 - [ ] No module below `ui/` imports Qt; the layering test still passes.
-- [ ] All 50 built-in tiles render at floor and at Wide, with a considered empty state.
+- [ ] All 52 built-in tiles render at floor and at Wide, with a considered empty state.
 - [ ] Every interactive element has a focus ring, a keyboard path and a 32px target.
 - [ ] No colour-only status; no uppercase label; no exclamation mark; no emoji.
 - [ ] Transfers are absent from spending and income; account and period scope match the hooks.
@@ -1149,7 +1150,7 @@ and Pending categorisation answer different questions; Import history and Audit 
 different things; Daily spend and Bills calendar read the bank and the plan respectively.
 
 The Period summary/Net, Goals, People and Consumables merges are already applied. Six
-groups remain, and **8 of the 50 tiles are redundant** within them (50 → 42 if all are
+groups remain, and **8 of the 52 tiles are redundant** within them (52 → 44 if all are
 merged). These are deliberately left for now:
 
 | Group | Tiles today | One tile would be | Removed |
@@ -1173,4 +1174,4 @@ verb for a mode, so they are not counted as redundant:
 | AI on data | Renewal advisor · Upcoming | An *Advise* action on the Upcoming tile |
 | Scoped chat | Ask this canvas · AI chat | A canvas-context mode of chat |
 
-Nothing beyond the four applied merges is merged; the build ships all 50 tiles.
+Nothing beyond the four applied merges is merged; the build ships all 52 tiles.

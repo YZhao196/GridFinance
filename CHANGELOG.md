@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- **Bug-fix sweep.** A review of 76 reproduced defects. API request bodies and query
+  parameters are validated and return a 4xx with a one-sentence message instead of a 500;
+  statement importers handle trailing times and timezones, two-digit and invalid years,
+  Unicode minus signs and dashes, and no longer treat a repeated row or reference number as
+  a unique transaction id; recurrence, ledger, goal and transfer-detection edge cases are
+  corrected; credentials that cannot be decrypted are written back verbatim and an
+  unreadable secrets file is kept beside its replacement; layout sync, the desktop
+  launcher, the Sheets, Notes and Editor surfaces and the MCP and assistant bridge
+  endpoints each received targeted fixes, each with a regression test.
+- **`hash_pin` enforces the PIN rule.** The documented one-line PIN command now refuses
+  anything but 8–32 digits, the same rule the app's PIN setting applies.
+- **Documentation matches the build.** The README hot-reload steps (the launch token is
+  never printed), `GRIDFINANCE_DATA_DIR` (it names the folder that contains `data/`), the
+  *What the assistant may change* setting, the `/tiles/{hook}` response shape, and BACKEND's
+  `--demo` note (the temp directory is not removed on exit), `StoreDocument` (fifteen lists)
+  and the tile and hook counts (52 tiles, 53 hooks, with Period summary and Spending
+  calendar added to the index). FRONTEND now describes the shipped 248px/64px rail, drops
+  the unimplemented `Ctrl+\` shortcut, drag-to-reorder and `Backspace` row deletion.
+
 - **Dashboard and chat fixes.** The Hero P&L now uses the reconciled actual net when no
   plan exists, and labels planned versus actual figures and the per-account breakdown.
   The AI chat tile wraps its controls cleanly, scrolls its suggestion chips, no longer

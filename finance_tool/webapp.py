@@ -10,11 +10,13 @@ store's own functions as JSON.
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
 import argparse
 import base64
 import hashlib
 import hmac
 import logging
+import math
 import mimetypes
 import os
 import re
@@ -59,9 +61,16 @@ from finance_tool.llm import factory
 from finance_tool.llm.base import LLMError
 from finance_tool.store import codec
 from finance_tool.store import db as dbm
-from finance_tool.store.entities import EXPENSE, Canvas, CustomTile, Item, PlacedWidget
+from finance_tool.engine import recurrence as recur
+from finance_tool.engine.recurrence import OVERRIDABLE
+from finance_tool.engine.rrule import parse_rrule
+from finance_tool.store.entities import (
+    EXPENSE, INCOME, Canvas, CustomTile, Item, PlacedWidget,
+)
 from finance_tool.store.secrets import SECRET_KEYS, load_secrets, save_secrets
-from finance_tool.store.store import Store, StoreError, new_id
+from finance_tool.store.store import Store, StoreChangedError, StoreError, new_id
+
+ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8000
@@ -193,15 +202,21 @@ def _check_types(entity: Any) -> None:
     hints = typing.get_type_hints(type(entity))
     for f in fields(entity):
         value = getattr(entity, f.name)
-        if value is None:
-            continue
         hint = hints.get(f.name)
+        optional = False
         if typing.get_origin(hint) in (typing.Union, types.UnionType):
             options = [a for a in typing.get_args(hint) if a is not type(None)]
+            optional = len(options) < len(typing.get_args(hint))
             hint = options[0] if len(options) == 1 else None
+        if value is None:
+            if hint in (float, int) and not optional:
+                raise ValueError(f"{f.name} must be a number")
+            continue
         if hint is float:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError(f"{f.name} must be a number")
+            if not math.isfinite(value):
+                raise ValueError(f"{f.name} must be a finite number")
             setattr(entity, f.name, float(value))
         elif hint is int:
             if isinstance(value, bool) or not isinstance(value, int):
@@ -210,8 +225,80 @@ def _check_types(entity: Any) -> None:
             raise ValueError(f"{f.name} must be true or false")
         elif hint is str and not isinstance(value, str):
             raise ValueError(f"{f.name} must be text")
+        elif hint in (date, datetime) and not isinstance(value, hint):
+            # The codec leaves an unparseable date as the raw value; it must not persist.
+            raise ValueError(f"{f.name} must be a valid date")
         elif typing.get_origin(hint) is list and not isinstance(value, list):
             raise ValueError(f"{f.name} must be a list")
+        elif typing.get_origin(hint) is dict and not isinstance(value, dict):
+            raise ValueError(f"{f.name} must be an object")
+
+
+def _int(value: Any, name: str, default: int = 0, low: int | None = None,
+         high: int | None = None) -> int:
+    """A whole number from a query string or body, clamped; anything else is a 400."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        raise ApiError(400, f"{name} must be a whole number")
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        raise ApiError(400, f"{name} must be a whole number") from None
+    if low is not None:
+        number = max(low, number)
+    if high is not None:
+        number = min(high, number)
+    return number
+
+
+def _list(value: Any, name: str, kind: type | None = None) -> list:
+    """A list (or nothing) from a body; a wrong shape is a 400, not a crash."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or (kind and not all(isinstance(v, kind) for v in value)):
+        raise ApiError(400, f"{name} must be a list" + (f" of {kind.__name__}s" if kind else ""))
+    return value
+
+
+def _flag(value: Any, name: str, default: bool = False) -> bool:
+    """Strict booleans: the string "false" is not a yes."""
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ApiError(400, f"{name} must be true or false")
+    return value
+
+
+def _has_surrogate(value: Any) -> bool:
+    """Whether any string in a decoded JSON payload cannot be encoded as UTF-8."""
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return True
+        return False
+    if isinstance(value, dict):
+        return any(_has_surrogate(k) or _has_surrogate(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(_has_surrogate(v) for v in value)
+    return False
+
+
+def _override_value(name: str, value: Any) -> Any:
+    """A per-occurrence override is amount, note or due, each of its own type."""
+    if name not in OVERRIDABLE:
+        raise ValueError(f"{name} cannot be overridden; use one of {', '.join(OVERRIDABLE)}")
+    if name == "amount":
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(value) or value < 0:
+            raise ValueError("an amount override must be a number of zero or more")
+    elif not isinstance(value, str):
+        raise ValueError(f"a {name} override must be text")
+    return value
+
+
+UNDO_SECONDS = 600       # how long an approved AI change can still be undone
 
 
 class ApiError(Exception):
@@ -223,6 +310,8 @@ class ApiError(Exception):
 
 def _jsonable(value: Any) -> Any:
     """Anything a hook or entity can hold, as JSON-safe values."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return None                                  # NaN and Infinity are not JSON
     if value is None or isinstance(value, (str, int, float, bool)):
         return value
     if isinstance(value, (date, datetime)):
@@ -288,6 +377,13 @@ class WebApp:
 
     def secrets(self):
         return load_secrets(self.secrets_file)
+
+    def reload_store(self) -> None:
+        """Pick up what another window or program saved; run on the store thread."""
+        self.store.close()
+        self.store = Store.load(self.data_dir)
+        self.cache.clear()
+        self._seed()
 
     def _seed(self) -> None:
         """First run, or a corrupt layout: a Dashboard, never a blank canvas (§8)."""
@@ -436,9 +532,12 @@ class WebApp:
     def period(self, query: dict) -> dict:
         lens = per.normalise_lens(query.get("lens", "month"))
         anchor = _day(query.get("anchor"), self.today())
-        steps = int(query.get("step") or 0)
-        start, end = per.step_lens(lens, anchor, steps) if steps else \
-            per.range_for_lens(lens, anchor)
+        steps = _int(query.get("step"), "step", 0, -1000, 1000)
+        try:
+            start, end = per.step_lens(lens, anchor, steps) if steps else \
+                per.range_for_lens(lens, anchor)
+        except (ValueError, OverflowError):
+            raise ApiError(400, "That period is out of range.") from None
         return {"lens": lens, "anchor": start.isoformat(), "start": start.isoformat(),
                 "end": end.isoformat(), "label": per.label_for(lens, (start, end))}
 
@@ -458,13 +557,24 @@ class WebApp:
                 if not isinstance(value, list):
                     raise ApiError(400, "ai_tools_off must be a list of tool names")
                 value = [str(part) for part in value]
+            elif kind is bool:
+                value = _flag(value, name)
             else:
+                if isinstance(value, bool) or (kind is not str and not isinstance(
+                        value, (int, float) if kind is float else int)):
+                    raise ApiError(400, f"{name} is not a valid {kind.__name__}")
                 try:
-                    value = kind(value) if kind is not bool else bool(value)
+                    value = kind(value)
                 except (TypeError, ValueError):
                     raise ApiError(400, f"{name} is not a valid {kind.__name__}") from None
             if name == "review_threshold" and not 0 <= value <= 1:
                 raise ApiError(400, "The review threshold is between 0 and 100%.")
+            if name in {"inbox_poll_minutes", "feed_poll_minutes"} and value < 1:
+                raise ApiError(400, f"{name} must be at least 1.")
+            if name == "lens" and value not in per.LENSES:
+                raise ApiError(400, f"lens must be one of {', '.join(per.LENSES)}.")
+            if name == "canvas_active" and store.canvas(value) is None:
+                raise ApiError(400, "That canvas does not exist.")
             if name == "ai_base_url":
                 problem = factory.base_url_problem(str(value or ""))
                 if problem:
@@ -480,6 +590,8 @@ class WebApp:
                     store.settings.sheets_hash = ""
             setattr(store.settings, name, value)
         if "anchor" in body:
+            if body["anchor"] is not None and _day(body["anchor"]) is None:
+                raise ApiError(400, "anchor must be an ISO date (YYYY-MM-DD) or null.")
             store.settings.anchor = _day(body["anchor"])
         store.version += 1
         store.save_settings()
@@ -515,13 +627,17 @@ class WebApp:
         return _jsonable(canvas)
 
     def canvas_delete(self, canvas_id: str) -> dict:
+        if self.store.canvas(canvas_id) is None:
+            raise ApiError(404, "no such canvas")
         if not self.store.delete_canvas(canvas_id):
             raise ApiError(409, "The last canvas cannot be deleted.")
         self.store.save_settings()
         return {"ok": True, "active": self.store.settings.canvas_active}
 
     def canvas_move(self, canvas_id: str, body: dict) -> dict:
-        self.store.reorder_canvas(canvas_id, int(body.get("index", 0)))
+        if self.store.canvas(canvas_id) is None:
+            raise ApiError(404, "no such canvas")
+        self.store.reorder_canvas(canvas_id, _int(body.get("index"), "index"))
         self.store.save_settings()
         return {"ok": True}
 
@@ -813,6 +929,10 @@ class WebApp:
         if entity_id is None:
             merged = dict(body)
             merged.setdefault("id", new_id(table))
+            if not isinstance(merged["id"], str) or not ID_PATTERN.fullmatch(merged["id"]):
+                raise ApiError(400, "An id is letters, digits, dashes and underscores only.")
+            if self.store.get(table, merged["id"]) is not None:
+                raise ApiError(409, f"{merged['id']} already exists.")
         else:
             current = self.store.get(table, entity_id)
             if current is None:
@@ -821,9 +941,22 @@ class WebApp:
         try:
             entity = codec.decode_dataclass(cls, merged)
             _check_types(entity)
-        except (TypeError, ValueError, KeyError) as exc:
+            self._validate(table, entity)
+        except (TypeError, ValueError, KeyError, AttributeError) as exc:
             raise ApiError(400, f"That {table[:-1] if table.endswith('s') else table} "
                                 f"could not be read: {exc}") from exc
+        if table == "items":
+            if entity.start and entity.end and entity.end < entity.start:
+                raise ApiError(400, "End date must be on or after the start date.")
+            due = str(entity.due).strip() if entity.due not in (None, "") else ""
+            if due and not (due.isdigit() and 1 <= int(due) <= 31):
+                try:
+                    date.fromisoformat(due)
+                except ValueError:
+                    raise ApiError(400, "Due day must be a day of the month from 1 to 31, or a date.") from None
+        if table == "transactions" and (entity.category or "").strip().casefold() \
+                == cats.UNCATEGORISED.casefold():
+            entity.category = None
         if table == "transactions" and entity_id is None and not getattr(entity, "provenance", ""):
             # A row typed into the app is trusted; an imported row keeps its provenance.
             entity.provenance = "user"
@@ -859,6 +992,39 @@ class WebApp:
                      str(label)[:80])
         return _jsonable(entity)
 
+    def _validate(self, table: str, entity: Any) -> None:
+        """Meaning, after _check_types has settled the shapes: a ValueError is a 400."""
+        if table == "items":
+            if entity.type not in (INCOME, EXPENSE):
+                raise ValueError("type must be income or expense")
+            if entity.amount < 0:
+                raise ValueError("amount cannot be negative")
+            # Half-cents round up like the display does; round() on the float would go down.
+            entity.amount = float(Decimal(repr(entity.amount)).quantize(Decimal('0.01'), ROUND_HALF_UP))
+            parent, seen = entity.parent_id, {entity.id}
+            while parent:
+                if parent in seen:
+                    raise ValueError("parent_id would make the item its own ancestor")
+                seen.add(parent)
+                found = self.store.get("items", parent)
+                parent = found.parent_id if found else None
+            rule = (entity.recurrence or {}).get(recur.RRULE_KEY)
+            if rule and parse_rrule(rule) is None:
+                raise ValueError("the repeat rule could not be understood")
+            for day, bucket in entity.overrides.items():
+                if not isinstance(bucket, dict):
+                    raise ValueError("overrides must be objects")
+                for name, value in bucket.items():
+                    if name in OVERRIDABLE:
+                        _override_value(name, value)
+        elif table == "transactions":
+            if entity.account and self.store.get("accounts", entity.account) is None:
+                raise ValueError(f"account {entity.account} does not exist")
+        elif table == "goals" and entity.target < 0:
+            raise ValueError("target cannot be negative")
+        elif table == "people" and not (entity.name or "").strip():
+            raise ValueError("a person needs a name")
+
     def entity_delete(self, table: str, entity_id: str) -> dict:
         if table not in WRITABLE:
             raise ApiError(403, f"{table} cannot be deleted here")
@@ -884,18 +1050,32 @@ class WebApp:
         if occ is None:
             raise ApiError(400, "a date is required")
         store = self.store
+        paid = _flag(body.get("paid"), "paid", True)
+        item = store.get("items", item_id)
+        if item is None:
+            raise ApiError(404, "no such item")
+        # Setting state needs a real occurrence; undoing it (paid false, uncancel, clear) never does.
+        if action in {"cancel", "override"} or (action in {"paid", "share_paid"} and paid):
+            if not recur.occurrence_dates(item, occ, occ, include_cancelled=True):
+                raise ApiError(400, f"{occ.isoformat()} is not an occurrence of this item.")
         try:
             if action == "paid":
-                store.mark_paid(item_id, occ, bool(body.get("paid", True)))
+                store.mark_paid(item_id, occ, paid)
             elif action == "share_paid":
-                store.mark_share_paid(item_id, occ, str(body.get("person")),
-                                      bool(body.get("paid", True)))
+                person = body.get("person")
+                if paid and person not in shared.split_members(item):
+                    raise ApiError(400, "That person does not share this item.")
+                store.mark_share_paid(item_id, occ, str(person), paid)
             elif action == "cancel":
                 store.cancel_occurrence(item_id, occ)
             elif action == "uncancel":
                 store.uncancel_occurrence(item_id, occ)
             elif action == "override":
-                store.set_override(item_id, occ, str(body["field"]), body.get("value"))
+                try:
+                    value = _override_value(str(body.get("field")), body.get("value"))
+                except ValueError as exc:
+                    raise ApiError(400, str(exc)) from None
+                store.set_override(item_id, occ, str(body["field"]), value)
             elif action == "clear_override":
                 store.clear_override(item_id, occ, body.get("field"))
             else:
@@ -925,7 +1105,7 @@ class WebApp:
 
     def track_charge(self, body: dict) -> dict:
         """Turn an untracked recurring charge into a plan item (nothing is written before)."""
-        days = int(body.get("interval_days") or 30)
+        days = _int(body.get("interval_days"), "interval_days", 30)
         if days <= 8:
             rule = "FREQ=WEEKLY"
         elif days <= 16:
@@ -936,13 +1116,17 @@ class WebApp:
             rule = "FREQ=MONTHLY;INTERVAL=3"
         else:
             rule = "FREQ=YEARLY"
-        txns = [self.store.get("transactions", str(i)) for i in body.get("ids") or []]
+        txns = [self.store.get("transactions", str(i)) for i in _list(body.get("ids"), "ids")]
         txns = [t for t in txns if t is not None]
         category = next((t.category for t in txns if t.category), "") or "Subscriptions"
         start = max((t.date for t in txns if t.date), default=self.today())
+        average = body.get("average") or 0
+        if isinstance(average, bool) or not isinstance(average, (int, float)) \
+                or not math.isfinite(average):
+            raise ApiError(400, "average must be a number")
         item = Item(id=new_id("items"), name=str(body.get("name") or body.get("merchant")
                                                   or "Charge"),
-                    type=EXPENSE, amount=abs(float(body.get("average") or 0)),
+                    type=EXPENSE, amount=round(abs(float(average)), 2),
                     start=start, recurrence={"rrule": rule}, category=category,
                     subscription=True)
         self.store.add_item(item)
@@ -963,16 +1147,19 @@ class WebApp:
                     or q in (t.merchant or "").casefold()
                     or q in (t.category or "").casefold()
                     or any(q in tag.casefold() for tag in t.tags)]
+        # "Uncategorised" is the name of having no category, however a row came to hold it.
+        uncategorised = query.get("uncategorised") == "true" \
+            or (query.get("category") or "").casefold() == cats.UNCATEGORISED.casefold()
         for key in ("account", "category", "merchant"):
             wanted = query.get(key)
-            if wanted:
+            if wanted and not (key == "category" and uncategorised):
                 txns = [t for t in txns if (getattr(t, key) or "") == wanted]
         if query.get("tag"):
             txns = [t for t in txns if query["tag"] in t.tags]
         if query.get("review") == "true":
             txns = [t for t in txns if t.needs_review]
-        if query.get("uncategorised") == "true":
-            txns = [t for t in txns if not t.category]
+        if uncategorised:
+            txns = [t for t in txns if not t.category or t.category == cats.UNCATEGORISED]
         if query.get("type") in {"in", "out"}:
             want_in = query["type"] == "in"
             txns = [t for t in txns if (t.amount > 0) == want_in]
@@ -994,8 +1181,8 @@ class WebApp:
         }
         txns.sort(key=keys.get(sort, keys["date"]), reverse=reverse)
         total = len(txns)
-        offset = max(0, int(query.get("offset") or 0))
-        limit = max(1, min(int(query.get("limit") or 100), 1000))
+        offset = _int(query.get("offset"), "offset", 0, 0)
+        limit = _int(query.get("limit"), "limit", 100, 1, 1000)
         return {"total": total, "offset": offset,
                 "sum": round(sum(t.amount for t in txns), 2),
                 "rows": [_jsonable(t) for t in txns[offset:offset + limit]]}
@@ -1005,7 +1192,7 @@ class WebApp:
         if not category:
             raise ApiError(400, "choose a category")
         done = 0
-        for txn_id in body.get("ids") or []:
+        for txn_id in _list(body.get("ids"), "ids"):
             if review.resolve_transaction(self.store, str(txn_id), category):
                 done += 1
         self._commit("set_category", f"{done} transactions", category)
@@ -1100,7 +1287,7 @@ class WebApp:
 
     def suggestion_accept(self, body: dict) -> dict:
         found = cat.suggest_rules(self.store.view())
-        index = int(body.get("index", -1))
+        index = _int(body.get("index"), "index", -1)
         if not 0 <= index < len(found):
             raise ApiError(404, "that suggestion has changed; reopen the list")
         try:
@@ -1129,20 +1316,26 @@ class WebApp:
         inbox = self.data_dir / "statements" / "inbox"
         inbox.mkdir(parents=True, exist_ok=True)
         processed = self.data_dir / "statements" / "processed"
-        written: list[tuple[Path, str | None]] = []
-        for entry in body.get("files") or []:
+        # Validate and decode everything before writing, so a bad file strands nothing.
+        decoded: list[tuple[str, bytes, str | None]] = []
+        for entry in _list(body.get("files"), "files", dict):
             name = _safe_upload_name(entry.get("name"))
+            if Path(name).suffix.casefold() not in intake.INBOX_SUFFIXES:
+                raise ApiError(400, f"{name} is not a supported statement type "
+                                    f"({', '.join(sorted(intake.INBOX_SUFFIXES))})")
             try:
                 data = base64.b64decode(entry.get("data") or "", validate=True)
             except ValueError:
                 raise ApiError(400, f"{name} could not be read") from None
+            decoded.append((name, data, entry.get("account") or None))
+        written: list[tuple[Path, str | None]] = []
+        for name, data, account in decoded:
             target = inbox / name
             counter = 1
             while target.exists():
                 target = inbox / f"{Path(name).stem}-{counter}{Path(name).suffix}"
                 counter += 1
             target.write_bytes(data)
-            account = entry.get("account") or None
             written.append((target, account))
         outcomes = []
         before = self.store.version
@@ -1180,7 +1373,7 @@ class WebApp:
         person clicking Scan (or the auto-import setting) is the approval.
         """
         inbox = self.data_dir / "statements" / "inbox"
-        approved = bool((body or {}).get("approve")) or self.store.settings.inbox_auto_import
+        approved = _flag((body or {}).get("approve"), "approve") or self.store.settings.inbox_auto_import
         if not approved:
             inbox.mkdir(parents=True, exist_ok=True)
             waiting = sorted(p for p in inbox.iterdir()
@@ -1241,7 +1434,9 @@ class WebApp:
             return {"ok": False, "text": "No feed is enabled — add a Redbark key or a "
                                         "sheet link", "reconnect": False,
                     "warnings": [], "imported": 0, "at": ""}
-        settings.feed_last_sync = datetime.now().isoformat(timespec="seconds")
+        everything_ok = all(result.ok and not result.failed_accounts for result in results)
+        if everything_ok:  # a failed sync must not be stamped as "Last refreshed"
+            settings.feed_last_sync = datetime.now().isoformat(timespec="seconds")
         self.store.save()
         return {"ok": all(result.ok for result in results), "text": "; ".join(parts),
                 "reconnect": any(result.needs_reconnect for result in results),
@@ -1269,7 +1464,10 @@ class WebApp:
         return {"rows": rows}
 
     def transfers_apply(self, body: dict) -> dict:
-        wanted = {(p["debit_id"], p["credit_id"]) for p in body.get("pairs") or []}
+        pairs = _list(body.get("pairs"), "pairs")
+        if not all(isinstance(p, dict) and "debit_id" in p and "credit_id" in p for p in pairs):
+            raise ApiError(400, "each pair needs a debit_id and a credit_id")
+        wanted = {(p["debit_id"], p["credit_id"]) for p in pairs}
         chosen = [p for p in transfers.detect_transfers(self.store.view())
                   if (p.debit_id, p.credit_id) in wanted]
         self.store.revision("before-transfers")
@@ -1286,7 +1484,7 @@ class WebApp:
         try:
             result = sqlquery.run_query(str(body.get("sql") or ""),
                                         path=self.store.db_path,
-                                        limit=int(body.get("limit") or 200))
+                                        limit=_int(body.get("limit"), "limit", 200))
         except ValueError as exc:
             raise ApiError(400, str(exc)) from exc
         result["ms"] = round((time.perf_counter() - started) * 1000, 1)
@@ -1310,7 +1508,7 @@ class WebApp:
     # ------------------------------------------------------------------ chat
 
     def chat_history(self, query: dict) -> dict:
-        limit = max(1, min(int(query.get("limit") or 60), 500))
+        limit = _int(query.get("limit"), "limit", 60, 1, 500)
         messages = self.store.doc.messages
         visible = [m for m in messages if m.role in {"user", "assistant", "tool"}]
         tail = visible[-limit:]
@@ -1371,22 +1569,32 @@ class WebApp:
         snapshot = self.store.revision("before-approve")
         result = json.loads(execute_tool(self.store, entry.tool, dict(entry.args or {}),
                                          today=self.today(), approved=True))
-        self.store.doc.proposals.remove(entry)
         if "error" in result:
             raise ApiError(400, str(result["error"]))
+        self.store.doc.proposals.remove(entry)
         self.store.save()
         undo_id = None
         if snapshot is not None:
             undo_id = new_id("undo")
-            self.store.__dict__.setdefault("undo", {})[undo_id] = snapshot
+            queue = self.store.__dict__.setdefault("undo", {})
+            now = time.monotonic()
+            for stale in [k for k, v in queue.items() if v[2] < now]:
+                del queue[stale]
+            # The snapshot is the whole store, so it is only safe to restore while nothing
+            # else has changed since this approval.
+            queue[undo_id] = (snapshot, self.store.version, now + UNDO_SECONDS)
         return {"ok": True, "result": result, "undo_id": undo_id}
 
     def proposal_undo(self, body: dict) -> dict:
         undo_id = str(body.get("id") or "")
         queue = self.store.__dict__.get("undo") or {}
-        snapshot = queue.pop(undo_id, None)
-        if snapshot is None:
+        entry = queue.pop(undo_id, None)
+        if entry is None or entry[2] < time.monotonic():
             raise ApiError(404, "there is nothing to undo")
+        snapshot, version, _ = entry
+        if self.store.version != version:
+            raise ApiError(409, "other changes were made since, so undoing this would "
+                                "lose them; undo it by hand instead")
         self.store.restore(snapshot)
         self.cache.clear()
         self._seed()
@@ -1478,7 +1686,13 @@ class WebApp:
     def profile_put(self, body: dict) -> dict:
         path = exports.ensure_profile(self.data_dir / "profile.md")
         text = str(body.get("text") or "")
-        path.write_text(text, encoding="utf-8")
+        try:
+            data = text.encode("utf-8")
+        except UnicodeEncodeError:
+            raise ApiError(400, "The profile contains text that cannot be saved.") from None
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(data)                       # a failed write must not truncate it
+        os.replace(tmp, path)
         # Saving in the app is the approval: record the hash the assistant will trust.
         self.store.settings.profile_hash = chat.profile_digest(text)
         self.store.version += 1
@@ -1515,7 +1729,7 @@ class WebApp:
         return {"ok": True}
 
     def audit(self, query: dict) -> dict:
-        limit = max(1, min(int(query.get("limit") or 100), 500))
+        limit = _int(query.get("limit"), "limit", 100, 1, 500)
         entries = auditlog.recent(self.store.view(), limit=limit)
         return {"rows": [_jsonable(e) for e in entries]}
 
@@ -1692,6 +1906,9 @@ class _BoundedHTTPServer(ThreadingHTTPServer):
     """Bound the number of concurrent request threads a local client can create."""
 
     daemon_threads = True
+    # On Windows SO_REUSEADDR lets a second server bind over a live listener, so requests
+    # would reach the wrong process. Windows already allows rebinding past TIME_WAIT.
+    allow_reuse_address = sys.platform != "win32"
 
     def __init__(self, *args, **kwargs):
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
@@ -1770,6 +1987,17 @@ class Server:
                     return 200, result
                 except ApiError as exc:
                     return exc.status, {"error": exc.message}
+                except StoreChangedError:
+                    # Without a reload every later save would be refused the same way.
+                    log.exception("store changed under %s %s; reloading", method, route)
+                    try:
+                        self.worker.submit(self.app.reload_store).result()
+                    except Exception:
+                        log.exception("could not reload the store")
+                    return 409, {"error": "Another window or program (such as the assistant "
+                                          "or MCP server) changed your data, so it has been "
+                                          "reloaded and this change was not saved. Please "
+                                          "repeat it."}
                 except StoreError:
                     # Details can name paths or SQLite internals. Keep them in the log.
                     log.exception("store error on %s %s", method, route)
@@ -1847,10 +2075,13 @@ class _Handler(BaseHTTPRequestHandler):
             return {}
         try:
             payload = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
+            surrogate = _has_surrogate(payload)
+        except (ValueError, UnicodeDecodeError, RecursionError):
             raise ApiError(400, "the body is not JSON") from None
         if not isinstance(payload, dict):
             raise ApiError(400, "the body must be an object")
+        if surrogate:
+            raise ApiError(400, "the body contains text that cannot be saved")
         return payload
 
     def _api(self, method: str) -> None:
@@ -1879,8 +2110,12 @@ class _Handler(BaseHTTPRequestHandler):
     def _static(self) -> None:
         root = self.server_ref.static_dir.resolve()
         route = unquote(urlsplit(self.path).path)
-        target = (root / route.lstrip("/")).resolve()
-        if not target.is_file() or root not in target.parents and target != root:
+        try:
+            target = (root / route.lstrip("/")).resolve()
+            servable = target.is_file() and (root in target.parents or target == root)
+        except (ValueError, OSError):                # a NUL byte or a name the OS refuses
+            servable = False
+        if not servable:
             target = root / "index.html"             # the app routes itself
         if not target.is_file():
             body = (b"The frontend has not been built. Run `npm install && npm run build` "

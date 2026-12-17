@@ -184,7 +184,8 @@ def _install_anthropic(monkeypatch, response):
             return response
 
     class Client:
-        def __init__(self, api_key):
+        def __init__(self, api_key, **kwargs):
+            self.init = dict(kwargs, api_key=api_key)
             self.messages = Messages()
 
     module = types.ModuleType("anthropic")
@@ -251,7 +252,8 @@ def test_an_anthropic_thinking_rejection_falls_back_and_a_retry_failure_is_an_ll
             raise ConnectionError_("offline")
 
     class Client:
-        def __init__(self, api_key):
+        def __init__(self, api_key, **kwargs):
+            self.init = dict(kwargs, api_key=api_key)
             self.messages = Messages()
 
     module = types.ModuleType("anthropic")
@@ -295,7 +297,7 @@ def _install_openai(monkeypatch, message, finish_reason="stop"):
             self.completions = Completions()
 
     class Client:
-        def __init__(self, api_key, base_url=None):
+        def __init__(self, api_key, base_url=None, **kwargs):
             self.chat = Chat()
 
     module = types.ModuleType("openai")
@@ -342,7 +344,7 @@ def _install_openai_capture(monkeypatch, captured: dict, *, status_error=None):
             self.completions = Completions()
 
     class Client:
-        def __init__(self, api_key, base_url=None):
+        def __init__(self, api_key, base_url=None, **kwargs):
             self.chat = Chat()
 
     module = types.ModuleType("openai")
@@ -378,3 +380,75 @@ def test_ollama_tool_rejection_names_the_model(monkeypatch):
     with pytest.raises(base.LLMError, match="does not support tool calls in Ollama"):
         provider.complete(system="sys", messages=[base.neutral_user("hi")],
                           tools=[base.ToolSpec("x", "x", {})])
+
+
+# --------------------------------------------- stalls, base_url, bad bodies, key echo
+
+
+def test_the_sdk_clients_get_short_timeouts_one_retry_and_the_base_url(monkeypatch):
+    httpx = types.ModuleType("httpx")
+    httpx.Timeout = lambda read, connect=None: ("timeout", read, connect)
+    httpx.Client = lambda **kwargs: object()
+    monkeypatch.setitem(sys.modules, "httpx", httpx)
+    module = _install_anthropic(monkeypatch, None)
+    from finance_tool.llm.anthropic_provider import AnthropicProvider
+
+    client = AnthropicProvider("k", "m", base_url="http://127.0.0.1:1")._client
+    assert client.init["base_url"] == "http://127.0.0.1:1"
+    assert client.init["max_retries"] == 1
+    assert client.init["timeout"] == ("timeout", 60, 5)
+    built = factory.build({"provider": "anthropic", "model": "m", "api_key": "k",
+                           "base_url": "http://127.0.0.1:2"})
+    assert built._client.init["base_url"] == "http://127.0.0.1:2"
+    assert module  # the fake stayed installed
+
+
+def test_redact_hides_every_non_empty_secret():
+    assert base.redact("a KEY1 b KEY2", "KEY1", "", None, "KEY2") == "a *** b ***"
+
+
+def test_malformed_provider_answers_are_llm_errors(monkeypatch):
+    from finance_tool.llm.anthropic_provider import AnthropicProvider
+    from finance_tool.llm.openai_provider import OpenAIProvider
+
+    for bad in ("<html>no</html>", types.SimpleNamespace(choices=[])):
+        _install_openai(monkeypatch, None)
+        provider = OpenAIProvider("k", "m")
+        provider._client.chat.completions.create = lambda **kw: bad
+        with pytest.raises(base.LLMError, match="could not read"):
+            provider.complete(system="s", messages=[{"role": "user", "content": "x"}])
+        with pytest.raises(base.LLMError, match="could not read"):
+            provider.classify([{"description": "x"}], ["A"])
+    _install_anthropic(monkeypatch, "<html>no</html>")
+    provider = AnthropicProvider("k", "m")
+    with pytest.raises(base.LLMError, match="could not read"):
+        provider.complete(system="s", messages=[{"role": "user", "content": "x"}])
+    with pytest.raises(base.LLMError, match="could not read"):
+        provider.classify([{"description": "x"}], ["A"])
+
+
+def test_an_upstream_that_echoes_the_key_never_reaches_the_error_text(monkeypatch):
+    from finance_tool.llm.openai_provider import OpenAIProvider
+
+    class Boom(Exception):
+        status_code = 401
+
+        def __init__(self):
+            super().__init__("bad auth Bearer sk-SECRET123")
+            self.message = "bad auth Bearer sk-SECRET123"
+
+    _install_openai(monkeypatch, None)
+    sys.modules["openai"].APIStatusError = Boom
+
+    def fail(**kw):
+        raise Boom()
+
+    provider = OpenAIProvider("sk-SECRET123", "m")
+    provider._client.chat.completions.create = fail
+    with pytest.raises(base.LLMError) as caught:
+        provider.complete(system="s", messages=[{"role": "user", "content": "x"}])
+    assert "sk-SECRET123" not in str(caught.value) and "***" in str(caught.value)
+    monkeypatch.setattr(factory, "build", lambda config: types.SimpleNamespace(
+        complete=lambda **kw: (_ for _ in ()).throw(RuntimeError("echo sk-SECRET123"))))
+    ok, text = factory.test_key("openai", "m", "sk-SECRET123")
+    assert not ok and "sk-SECRET123" not in text

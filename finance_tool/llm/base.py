@@ -16,6 +16,15 @@ class LLMError(RuntimeError):
     """A provider could not answer. Never swallowed at the assistant boundary."""
 
 
+def redact(text: object, *secrets: str | None) -> str:
+    """``text`` with every non-empty secret replaced, for upstream text shown or logged."""
+    out = str(text)
+    for secret in secrets:
+        if secret:
+            out = out.replace(secret, "***")
+    return out
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str

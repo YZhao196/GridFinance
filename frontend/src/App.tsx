@@ -107,10 +107,17 @@ function useFeedPoll() {
   useEffect(() => {
     if (!boot.value || !enabled) return;
     let stopped = false;
+    let lastFailure = "";
     const tick = async () => {
       try {
-        const r = await api.post<{ imported: number; text: string }>("/api/sync");
-        if (!stopped && r.imported > 0) { await refresh(); toast(`Feeds: ${r.text}`); }
+        const r = await api.post<{ ok: boolean; imported: number; text: string; reconnect: boolean }>("/api/sync");
+        if (stopped) return;
+        if (r.ok) lastFailure = "";
+        else if (r.text !== lastFailure) {
+          lastFailure = r.text; // one toast per distinct failure, not one per tick
+          toast(r.reconnect ? `Feeds: reconnect required. ${r.text}` : `Feeds: ${r.text}`);
+        }
+        if (r.imported > 0) { await refresh(); if (r.ok) toast(`Feeds: ${r.text}`); }
       } catch { /* a failed refresh is retried on the next tick */ }
     };
     const first = setTimeout(tick, 4000);

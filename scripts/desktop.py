@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import shutil
 import sys
 import tempfile
 import threading
@@ -283,12 +284,13 @@ class _DesktopApi:
         return bool(webbrowser.open(target))
 
 
-def _log():
+def _log(data_dir: Path | None = None):
     try:
         from finance_tool import paths
 
-        paths.DATA_DIR.mkdir(parents=True, exist_ok=True)
-        return open(paths.DATA_DIR / "gridfinance.log", "a", encoding="utf-8", buffering=1)
+        data_dir = Path(data_dir) if data_dir is not None else paths.DATA_DIR
+        data_dir.mkdir(parents=True, exist_ok=True)
+        return open(data_dir / "gridfinance.log", "a", encoding="utf-8", buffering=1)
     except Exception:
         return None
 
@@ -310,6 +312,7 @@ def _server(args):
 
     server = Server(data_dir, port=args.port or DEFAULT_PORT, today=today,
                     store_factory=factory)
+    server.demo_dir = data_dir if args.demo else None
     threading.Thread(target=server.serve_forever, daemon=True,
                      name="gridfinance-http").start()
     return server
@@ -359,36 +362,48 @@ def _runtime_hint() -> str:
     return ("Microsoft Edge WebView2 Runtime is required for the desktop window.")
 
 
+def _parse_args(argv=None):
+    from finance_tool import paths
+    from finance_tool.webapp import DEFAULT_PORT
+
+    parser = argparse.ArgumentParser(prog="GridFinance")
+    parser.add_argument("--data-dir", type=Path, default=paths.DATA_DIR)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--demo", action="store_true",
+                        help="run on a throwaway copy of the demo data")
+    parser.add_argument("--no-browser", action="store_true",
+                        help="serve only; do not open the desktop window")
+    return parser.parse_args(argv)
+
+
 def main() -> None:
-    stream = _log()
+    try:
+        args = _parse_args()
+    except ImportError as exc:  # a broken install: say so rather than die with a traceback
+        _message(f"GridFinance could not start.\n\n{type(exc).__name__}: {exc}")
+        raise SystemExit(1) from exc
+    # A throwaway demo run leaves no log in the real data folder.
+    stream = None if args.demo else _log(args.data_dir)
     if stream is not None:
         if sys.stdout is None:
             sys.stdout = stream
         if sys.stderr is None:
             sys.stderr = stream
 
+    in_window = False
     try:
-        from finance_tool import paths
-        from finance_tool.webapp import DEFAULT_PORT, launch_hint
-
-        parser = argparse.ArgumentParser(prog="GridFinance")
-        parser.add_argument("--data-dir", type=Path, default=paths.DATA_DIR)
-        parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-        parser.add_argument("--demo", action="store_true",
-                            help="run on a throwaway copy of the demo data")
-        parser.add_argument("--no-browser", action="store_true",
-                            help="serve only; do not open the desktop window")
-        args = parser.parse_args()
+        from finance_tool.webapp import launch_hint
 
         server = _server(args)
         url = server.url
         # The launch URL carries the per-launch token in its fragment. It is handed to the
         # WebView directly, never printed: in a windowed build stdout is data/gridfinance.log.
-        print(launch_hint(server.port, args.data_dir))
+        print(launch_hint(server.port, server.app.data_dir))
         try:
             if args.no_browser:
                 threading.Event().wait()
             else:
+                in_window = True
                 _window(server, url)
         except KeyboardInterrupt:
             pass
@@ -398,15 +413,21 @@ def main() -> None:
             except Exception:
                 pass
             server.close()
+            if server.demo_dir:
+                shutil.rmtree(server.demo_dir, ignore_errors=True)
     except SystemExit:
         raise
-    except BaseException:
+    except BaseException as exc:
         traceback.print_exc()
         if sys.stderr is not None:
             sys.stderr.flush()
+        log = args.data_dir / "gridfinance.log"
+        # No log exists when the data folder itself could not be created: say nothing then.
+        # A demo run writes no log at all.
+        pointer = f"The details are in {log}.\n\n" if not args.demo and log.is_file() else ""
         _message("GridFinance could not start.\n\n"
-                 "The details are in data/gridfinance.log beside the app.\n\n"
-                 f"{_runtime_hint()}")
+                 + pointer
+                 + (_runtime_hint() if in_window else f"{type(exc).__name__}: {exc}"))
         raise
 
 

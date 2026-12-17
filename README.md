@@ -16,10 +16,12 @@ For development only, `python -m finance_tool.webapp` serves the same app at a l
 and opens your browser. The frontend is Preact + TypeScript in `frontend/`;
 `cd frontend && npm install && npm run build` writes it into `finance_tool/static/`.
 
-For hot reload, run the backend and Vite separately. The backend prints its launch URL;
-copy the `#token=…` fragment onto the Vite URL, e.g.
-`http://localhost:5173/#token=<same token>`. The token is kept in that tab only. A window
-opened without it is refused with “not authorised”.
+For hot reload, run the backend and Vite separately. The backend never prints the
+launch token (it only goes to the browser it opens), so start it without `--no-browser`,
+copy the `#token=…` fragment from the address bar of the tab it opens, and put it on the
+Vite URL, e.g. `http://localhost:5173/#token=<same token>`. With `--no-browser` there is
+no way to read the token. The token is kept in that tab only. A window opened without it
+is refused with “not authorised”.
 
 - `CHANGELOG.md` — the release history.
 - `BACKEND.md` — the contract: store, engine, hooks, the AI features and the integration
@@ -205,7 +207,9 @@ executable in the built app, and in the user data folder when installed from a w
 built as a macOS app — `%LOCALAPPDATA%\GridFinance` on Windows and
 `~/Library/Application Support/GridFinance` on macOS, which the app owns; never inside
 `site-packages` or an `.app` bundle, which an upgrade replaces. Set `GRIDFINANCE_DATA_DIR`
-to choose another folder.
+to choose another root: the variable names the folder that *contains* `data/`, so the
+store lands in `<GRIDFINANCE_DATA_DIR>/data/store.db`. To keep using an existing folder
+of data, point the variable at its parent.
 
 When the data folder sits inside OneDrive, Dropbox or Google Drive, Settings → About warns
 you: the sync service may upload the database, statements and exports. Installed builds
@@ -348,9 +352,10 @@ curl.exe -s -X POST -H "Content-Type: application/json" -H "X-PIN: <your PIN>" -
 ```
 
 `/ask` uses the assistant's configured provider and its own tools; anything it writes is
-still gated by **Allow ledger edits** and recorded in the audit log. The API cannot elevate
+still gated by **What the assistant may change** (Settings → Assistant) and recorded in the audit log. The API cannot elevate
 that. Questions and replies are saved in the assistant transcript, so an external assistant
-can hold a follow-up conversation and the user can see what was asked. Set a PIN before starting either PIN-gated surface (avoid leaving it in shell history):
+can hold a follow-up conversation and the user can see what was asked. Set a PIN before starting either PIN-gated surface (avoid leaving it in shell history).
+It must be 8–32 digits; the command refuses anything else:
 
 ```powershell
 python -c "from finance_tool.httpapi import hash_pin; from finance_tool.store.secrets import load_secrets, save_secrets; s = load_secrets(); s.app_pin_hash = hash_pin(input('PIN: ')); save_secrets(s)"

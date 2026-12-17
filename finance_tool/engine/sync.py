@@ -355,8 +355,54 @@ def _start_for(store, provider: str, *, today: date, lookback_days: int) -> date
                    lookback_days=lookback_days)
         for account in store.view().accounts
         if account.external_id and account.provider == provider
+        # A skipped foreign-currency account never advances, so it must not pin the window.
+        and (not account.currency or not store.settings.currency
+             or account.currency.strip().upper() == store.settings.currency.strip().upper())
     ]
     return min(marks) if marks else today - timedelta(days=lookback_days)
+
+
+def _hand_touched(txn) -> bool:
+    """A row the user shaped (category they chose, a note, a transfer) is never dropped."""
+    return bool(txn.note or imp.cats.is_transfer(txn.category)
+                or txn.category_source not in ("", "rule", "bank"))
+
+
+def _settle_pending(store, account: str, usable: list[imp.RawTxn], *, source: str,
+                    since: date | None, prune: bool) -> None:
+    """Make stored pending rows follow the feed.
+
+    A pending row whose id comes back posted (or with a new amount) is updated in place;
+    one whose id no longer appears inside the fetched window was replaced under a new id,
+    so it is dropped rather than counted beside its posted twin.
+    """
+    held = {t.external_id: t for t in store.doc.transactions
+            if t.account == account and t.external_id and t.status == "pending"}
+    if not held:
+        return
+    prints = {p.external_id: p.fingerprint for p in imp.plan_import(
+        [], usable, source=source, account=account, identity_source="import").rows
+        if p.external_id}
+    returned = {raw.external_id for raw in usable if raw.external_id}
+    changed = False
+    for raw in usable:
+        txn = held.get(raw.external_id)
+        if txn is None or (raw.status == "pending" and raw.amount == txn.amount
+                           and raw.date == txn.date):
+            continue
+        txn.status, txn.amount, txn.date = raw.status, raw.amount, raw.date
+        txn.fingerprint = prints.get(raw.external_id) or txn.fingerprint
+        changed = True
+    if prune and since is not None:
+        stale = {id(t) for ext, t in held.items()
+                 if ext not in returned and t.date and t.date >= since
+                 and not _hand_touched(t)}
+        if stale:
+            store.doc.transactions[:] = [t for t in store.doc.transactions
+                                         if id(t) not in stale]
+            changed = True
+    if changed:
+        store.version += 1
 
 
 def apply_fetch(
@@ -368,6 +414,7 @@ def apply_fetch(
     imported_at: datetime | None = None,
     rules: list[Rule] | None = None,
     warn_missing_balance: bool = True,
+    since: date | None = None,
 ) -> SyncResult:
     """Put a feed's accounts and rows through the import pipeline.
 
@@ -432,6 +479,10 @@ def apply_fetch(
                 f"{undated} transaction(s) from {remote.name} had no readable date and "
                 "were not imported")
 
+        _settle_pending(store, local.id, usable, source=f"{provider}:{remote.id}",
+                        since=since,
+                        prune=remote.id not in fetched.failed_ids
+                        and store.settings.feed_include_pending)
         summary = imp.import_rows(
             store, usable, source=f"{provider}:{remote.id}", account=local.id,
             rules=rules, now=imported_at,
@@ -530,7 +581,7 @@ def run_sync(
     except SyncError as exc:
         return SyncResult(ok=False, error=exc, provider=selected)
     return apply_fetch(store, fetched, provider=selected, today=today,
-                       imported_at=imported_at, rules=rules)
+                       imported_at=imported_at, rules=rules, since=start)
 
 
 def high_water_date(store, remote_id: str, provider: str | None = None) -> date | None:

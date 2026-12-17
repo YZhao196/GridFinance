@@ -48,19 +48,34 @@ def _pair_amount(debits: list, credits: list) -> list[tuple]:
     """
     match: dict[str, object] = {}          # credit id -> debit
 
-    def augment(debit, seen: set[str]) -> bool:
-        for credit in credits:
-            if credit.id in seen or not _eligible(debit, credit):
-                continue
-            seen.add(credit.id)
-            holder = match.get(credit.id)
-            if holder is None or augment(holder, seen):
-                match[credit.id] = debit
-                return True
+    def augment(root) -> bool:
+        # Depth-first with an explicit stack: the chain of displaced debits can be as long
+        # as the number of equal amounts, which is deeper than Python's recursion allows.
+        seen: set[str] = set()
+        stack = [(root, iter(credits))]
+        via: list = []                     # the credit each frame below the top took
+        while stack:
+            debit, candidates = stack[-1]
+            for credit in candidates:
+                if credit.id in seen or not _eligible(debit, credit):
+                    continue
+                seen.add(credit.id)
+                holder = match.get(credit.id)
+                via.append(credit)
+                if holder is None:
+                    for (owner, _), taken in zip(stack, via):
+                        match[taken.id] = owner
+                    return True
+                stack.append((holder, iter(credits)))
+                break
+            else:
+                stack.pop()
+                if via:
+                    via.pop()
         return False
 
     for debit in debits:
-        augment(debit, set())
+        augment(debit)
     return [(match[credit.id], credit) for credit in credits if credit.id in match]
 
 

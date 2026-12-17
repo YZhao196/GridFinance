@@ -1,4 +1,4 @@
-// The 50 built-in tiles (FRONTEND.md §6). Names, floors and menu categories are content;
+// The 52 built-in tiles (FRONTEND.md §6). Names, floors and menu categories are content;
 // the data for each comes from its hook.
 export interface TileDef {
   hook: string;

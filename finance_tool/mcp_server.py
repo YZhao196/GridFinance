@@ -46,7 +46,9 @@ def create_server(store: Store | None = None, *, today: date | None = None,
         write = tool in WRITE_TOOLS
         target = active if active is not None else Store.load(data_dir, create=write)
         try:
-            if (write and target.settings.ai_writes
+            # Snapshot only a write that will apply now; a queued proposal changes nothing,
+            # and a looping client must not fill backups/ with identical revisions.
+            if (write and target.settings.ai_writes and not target.settings.ai_confirm
                     and target.data_dir is not None):
                 try:
                     target.revision("before-ai")
@@ -120,9 +122,9 @@ def create_server(store: Store | None = None, *, today: date | None = None,
         """Attach a note to a transaction."""
         return run("add_note", transaction_id=transaction_id, note=note)
 
-    @server.tool()
+    @server.tool(description="Run a read-only SQL SELECT against the ledger. Schema:\n\n"
+                 + sqlquery.SCHEMA_DOC)
     def query_sql(sql: str, limit: int = 200) -> str:
-        """Run a read-only SQL SELECT against the ledger. Schema:\n\n""" + sqlquery.SCHEMA_DOC
         return run("query_sql", sql=sql, limit=limit)
 
     @server.tool()

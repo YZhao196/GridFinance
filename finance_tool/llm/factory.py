@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 from urllib.parse import urlsplit
 
-from finance_tool.llm.base import LLMError, Provider
+from finance_tool.llm.base import LLMError, Provider, redact
 from finance_tool.store.secrets import Secrets
 from finance_tool.store.store import Store
 
@@ -106,6 +106,16 @@ def safe_http_client():
         return None
 
 
+def sdk_limits() -> dict[str, Any]:
+    """Client limits for the AI SDKs: a stalled provider must not hold the app for the
+    SDK default of ten minutes and two retries."""
+    try:
+        import httpx
+        return {"timeout": httpx.Timeout(60, connect=5), "max_retries": 1}
+    except ImportError:
+        return {}
+
+
 def _normalise_base_url(provider: str, url: str | None) -> str:
     """Ollama's OpenAI-compatible endpoint lives under ``/v1``; accept the host too."""
     value = (url or "").strip().rstrip("/")
@@ -164,7 +174,8 @@ def build(config: dict[str, Any]) -> Provider | None:
         if provider == "anthropic":
             from finance_tool.llm.anthropic_provider import AnthropicProvider
             return AnthropicProvider(api_key=config["api_key"], model=config["model"],
-                                     effort=config.get("effort") or "high")
+                                     effort=config.get("effort") or "high",
+                                     base_url=config.get("base_url") or None)
         from finance_tool.llm.openai_provider import OpenAIProvider
         return OpenAIProvider(api_key=config.get("api_key") or "ollama",
                               model=config["model"],
@@ -266,5 +277,5 @@ def test_key(provider: str, model: str, api_key: str,
                                messages=[{"role": "user", "content": "ping"}],
                                max_tokens=256)
     except Exception as exc:  # the caller shows the reason
-        return False, str(exc)[:300]
+        return False, redact(exc, api_key)[:300]
     return True, (turn.text or "OK").strip()[:80]

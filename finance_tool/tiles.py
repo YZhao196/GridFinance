@@ -54,6 +54,10 @@ def run_tile(store: Store, tile: CustomTile, *, limit: int = 200) -> WidgetData:
     result = sqlquery.run_query(tile.sql, path=store.db_path, limit=limit)
     columns = result["columns"]
     rows = result["rows"]
+    for given in (tile.value_column, tile.label_column, tile.x_column, tile.y_column):
+        if given and given not in columns:
+            raise ValueError(f"the query has no column {given!r}; "
+                             f"its columns are {', '.join(columns) or 'none'}")
     if not rows:
         return widget_data(None, rows=[], note="the query returned no rows")
 

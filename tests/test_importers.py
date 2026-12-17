@@ -457,3 +457,54 @@ def test_the_fingerprint_is_only_compared_within_one_source():
     # The same month arriving from a different source is a row this app has not seen,
     # which is the conservative reading: a visible duplicate beats a silently dropped one.
     assert len(other_source.new) == 1
+
+
+# ---- import robustness (unicode minus, timestamps, ids, empty debit/credit, OFX, UTF-16)
+
+def _csv_rows(text):
+    result = imp.parse_csv(text, source="t.csv")
+    return result
+
+
+def test_unicode_minus_and_scientific_notation_amounts():
+    assert imp.parse_amount("\u22125.00") == -5.0
+    assert imp.parse_amount("1e3") is None
+
+
+@pytest.mark.parametrize("text", ["2026-03-05 14:22:00", "2026-03-06T10:00:00",
+                                  "05/03/2026 14:22", "2026-03-07T10:00:00Z"])
+def test_dates_with_a_time_component_parse(text):
+    assert imp.parse_date(text) is not None
+
+
+def test_year_one_is_not_2001():
+    assert imp.parse_date("01/01/0001") is None
+    assert imp.parse_date("0001-01-01") is None
+
+
+def test_id_and_reference_columns_are_not_external_ids():
+    result = _csv_rows("ID,Date,Description,Amount\n1,2026-01-01,A,-1\n2,2026-01-02,B,-2\n")
+    assert [r.external_id for r in result.rows] == [None, None]
+    result = _csv_rows("Reference ID,Date,Description,Amount\nR1,2026-01-01,SAME A,-1\n"
+                       "R1,2026-01-02,SAME B,-2\n")
+    assert [r.description for r in result.rows] == ["SAME A", "SAME B"]
+
+
+def test_unreadable_debit_credit_rows_are_skipped_not_zero():
+    result = _csv_rows("Date,Description,Debit,Credit\n2026-09-01,AAA,n/a,\n"
+                       "2026-09-02,BBB,abc,xyz\n2026-09-03,OK,5.00,\n")
+    assert [r.description for r in result.rows] == ["OK"]
+    assert len(result.skipped) == 2
+
+
+def test_ofx_entities_are_decoded_and_unclosed_records_kept():
+    ofx = ("<OFX><BANKTRANLIST><STMTTRN><TRNAMT>-1.00<DTPOSTED>20260101<NAME>TOM &amp; JERRY &lt;3"
+           "<MEMO>A &#38; B</STMTTRN><STMTTRN><TRNAMT>-7.00<DTPOSTED>20260102<NAME>NO CLOSE"
+           "</BANKTRANLIST></OFX>")
+    result = imp.parse_ofx(ofx)
+    assert [r.description for r in result.rows] == ["TOM & JERRY <3 A & B", "NO CLOSE"]
+
+
+def test_utf16_csv_decodes():
+    data = "Date,Description,Amount\n2026-01-01,CAFE,-3.00\n".encode("utf-16")
+    assert "CAFE" in imp.decode(data)

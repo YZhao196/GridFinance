@@ -296,7 +296,7 @@ def bills_calendar(ctx: HookContext, config: dict) -> WidgetData:
     """Bills due by day: the month's calendar, with no spending heatmap."""
     window = _calendar_span(ctx, config)
     by_day: dict[date, list] = {}
-    for occurrence in led.ledger_rows(ctx.store, window, kind="expense"):
+    for occurrence in led.bills_due_in_range(ctx.store, *window, include_paid=True):
         by_day.setdefault(occurrence.due, []).append(occurrence)
     days = []
     for when in sorted(by_day):
@@ -719,7 +719,9 @@ def budget_vs_actual_hook(ctx: HookContext, config: dict) -> WidgetData | None:
 @hook("liquid_forecast")
 def liquid_forecast(ctx: HookContext, config: dict) -> WidgetData | None:
     months = int(config.get("months", 6))
-    span = (ctx.start, per.range_for_lens(per.MONTH, per.step_lens(
+    # The opening balance is already today's, so the elapsed part of the period is in it.
+    first = max(ctx.start, ctx.today + timedelta(days=1))
+    span = (first, per.range_for_lens(per.MONTH, per.step_lens(
         per.MONTH, ctx.start, months - 1)[0])[1])
     band = an.forecast_band(ctx.store, span, lens=per.MONTH)
     if band.is_flat:

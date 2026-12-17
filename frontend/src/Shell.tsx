@@ -75,7 +75,7 @@ export function Rail() {
         {RAIL_PAGES.map(([id, label]) => (
           <button key={id} class="rail-item" aria-current={page.value === id ? "page" : undefined} title={label} onClick={() => go(id as any)}>
             <Icon name={PAGE_ICON[id]} size={16} /><span>{label}</span>
-            {id === "pending" && alerts.value.count > 0 && <span class="count">{alerts.value.count}</span>}
+            {id === "pending" && alerts.value.reviews > 0 && <span class="count">{alerts.value.reviews}</span>}
           </button>
         ))}
       </nav>
@@ -333,7 +333,7 @@ export function Palette() {
           <span class="kbd">{mode === "commands" ? "Ctrl+K" : "Ctrl+F"}</span>
         </div>
         <div class="results" role="listbox">
-          {rows.length === 0 ? <div class="empty">{mode === "search" ? (q.trim().length < 2 ? (q ? "" : "Search canvases, transactions and plan items.") : `Nothing matches "${q}".`) : `No commands match "${q}".`}</div> : rows.map((r, i) => (
+          {rows.length === 0 ? <div class="empty">{mode === "search" ? (q.trim().length < 2 ? (q ? "Type at least 2 characters." : "Search canvases, transactions and plan items.") : `Nothing matches "${q}".`) : `No commands match "${q}".`}</div> : rows.map((r, i) => (
             <button class={`res ${i === hl ? "hl" : ""}`} key={i} role="option" aria-selected={i === hl} onMouseEnter={() => setHl(i)} onClick={() => choose(i)}>
               <span class="grow ell">{[...r.label].map((ch, k) => (r.idx.includes(k) ? <mark key={k}>{ch}</mark> : ch))}</span><span class="grp">{r.group}</span>
             </button>

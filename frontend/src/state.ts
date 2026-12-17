@@ -14,7 +14,7 @@ export const fatal = signal<string | null>(null);
 export const editing = signal(false);
 export const page = signal<"canvas" | "sheets" | "pending" | "settings">("canvas");
 export const settingsSection = signal("General");
-export const alerts = signal<{ count: number; rows: any[] }>({ count: 0, rows: [] });
+export const alerts = signal<{ count: number; reviews: number; rows: any[] }>({ count: 0, reviews: 0, rows: [] });
 export const sheetFilter = signal<Record<string, string>>({});
 /** Selections made by clicking one tile to filter another. Session-only (§10). */
 export const selections = signal<Record<string, Record<string, any>>>({});
@@ -107,7 +107,7 @@ export async function loadTiles() {
     batch(() => {
       period.value = res.period;
       const bell = res.tiles["__alerts"]?.data;
-      alerts.value = { count: bell?.value ?? 0, rows: bell?.rows ?? [] };
+      alerts.value = { count: bell?.value ?? 0, reviews: bell?.extra?.reviews ?? 0, rows: bell?.rows ?? [] };
       const { __alerts, ...rest } = res.tiles;
       tileData.value = rest;
     });

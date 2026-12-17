@@ -79,6 +79,10 @@ class StoreError(Exception):
     """Something went wrong that the user needs to see, never a silent fallback."""
 
 
+class StoreChangedError(StoreError):
+    """Another window or program (the MCP server, the /ask bridge) saved since this loaded."""
+
+
 def new_id(kind: str) -> str:
     """A stable, generated id — never reused (§10.1)."""
     return f"{ID_PREFIX.get(kind, 'x')}_{uuid.uuid4().hex[:10]}"
@@ -121,7 +125,8 @@ def _discard(tmp: Path) -> None:
         pass
 
 
-def _tail_recurrence(recurrence: dict[str, Any] | None) -> dict[str, Any] | None:
+def _tail_recurrence(recurrence: dict[str, Any] | None,
+                     start: date | None = None) -> dict[str, Any] | None:
     """The rule for a split's second half.
 
     A COUNT is counted from a series' *first* occurrence, so the tail must not inherit it:
@@ -136,6 +141,16 @@ def _tail_recurrence(recurrence: dict[str, Any] | None) -> dict[str, Any] | None
         return dict(recurrence)
     kept = [part for part in text.split(";")
             if not part.strip().upper().startswith("COUNT=")]
+    # A rule with no day of its own takes it from DTSTART, which for the tail is the split
+    # date: a 31st clamped to the 28th would then stay on the 28th. Pin the original day.
+    keys = {part.split("=")[0].strip().upper() for part in kept}
+    freq = next((part.split("=", 1)[1].strip().upper() for part in kept
+                 if part.strip().upper().startswith("FREQ=")), "")
+    if start is not None and freq in ("MONTHLY", "YEARLY") and not keys & {
+            "BYMONTHDAY", "BYDAY", "BYSETPOS", "BYYEARDAY", "BYWEEKNO"}:
+        if freq == "YEARLY" and "BYMONTH" not in keys:
+            kept.append(f"BYMONTH={start.month}")
+        kept.append(f"BYMONTHDAY={start.day}")
     return {"rrule": ";".join(kept)}
 
 
@@ -558,6 +573,7 @@ class Store:
                             if dbm.table_exists(self._conn, dbm.META_TABLE) else 0)
         version = dbm.schema_version(self._conn)
         if version > dbm.SCHEMA_VERSION:
+            self.read_only = True
             self.notes.append(
                 f"the store is schema v{version}, newer than this build "
                 f"(v{dbm.SCHEMA_VERSION}). It has been left untouched.")
@@ -692,7 +708,7 @@ class Store:
         """
         current = dbm.read_generation(self._conn)
         if current != self._generation:
-            raise StoreError(
+            raise StoreChangedError(
                 "another window has changed the store since this one loaded it. Reopen "
                 "this window to see the current data — nothing has been written.")
 
@@ -875,7 +891,7 @@ class Store:
             amount=original.amount,
             start=occ,
             end=original.end,
-            recurrence=_tail_recurrence(original.recurrence),
+            recurrence=_tail_recurrence(original.recurrence, original.start),
             due=original.due,
             priority=original.priority,
             tags=list(original.tags),

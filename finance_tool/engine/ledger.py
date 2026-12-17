@@ -466,6 +466,34 @@ def bills_in_range(
     return found
 
 
+# How far an occurrence may sit from its due date and still be found by due date.
+_DUE_REACH = timedelta(days=366)
+
+
+def bills_due_in_range(
+    view: StoreView,
+    start: date,
+    end: date,
+    *,
+    include_paid: bool = False,
+) -> list[rec.Occurrence]:
+    """Expense occurrences whose *due date* falls in a window, in total order.
+
+    A due date is not the occurrence date: a one-off can fall due weeks later, and a
+    day-of-month due can land before the occurrence. So the occurrences are fetched over a
+    wider window and the window is applied to ``occ.due``.
+    """
+    found: list[rec.Occurrence] = []
+    for item in leaf_items(view.items):
+        if item.type != EXPENSE:
+            continue
+        for occ in rec.occurrences(item, start - _DUE_REACH, end + _DUE_REACH):
+            if start <= occ.due <= end and (include_paid or not occ.paid):
+                found.append(occ)
+    found.sort(key=rec.sort_key)
+    return found
+
+
 def due_summary(
     bills: Sequence[rec.Occurrence],
     today: date,
@@ -500,10 +528,8 @@ def overdue_bills(
     overdue bill is a different signal from an upcoming one and the widget pairs them
     rather than blending them.
     """
-    window = bills_in_range(view, today - timedelta(days=lookback_days), today - timedelta(days=1))
-    found = [occ for occ in window if occ.due < today]
-    found.sort(key=rec.sort_key)
-    return found
+    return bills_due_in_range(view, today - timedelta(days=lookback_days),
+                              today - timedelta(days=1))
 
 
 def due_soon_bills(
@@ -513,10 +539,7 @@ def due_soon_bills(
     days: int = 7,
 ) -> list[rec.Occurrence]:
     """Unpaid expense occurrences due within ``days`` of today."""
-    window = bills_in_range(view, today, today + timedelta(days=days))
-    found = [occ for occ in window if today <= occ.due <= today + timedelta(days=days)]
-    found.sort(key=rec.sort_key)
-    return found
+    return bills_due_in_range(view, today, today + timedelta(days=days))
 
 
 def next_due(view: StoreView, today: date) -> rec.Occurrence | None:
@@ -559,11 +582,14 @@ def subscription_totals(view: StoreView, *, when: date) -> SubscriptionTotals:
                               items=chosen)
 
 
-def monthly_plan_by_category(items: Sequence[Item]) -> dict[str, float]:
-    """Each category's monthly equivalent — the steady-state cost of the plan."""
+def monthly_plan_by_category(items: Sequence[Item], when: date | None = None) -> dict[str, float]:
+    """Each category's monthly equivalent — the steady-state cost of the plan.
+
+    With ``when``, only the items active on that date count.
+    """
     planned: dict[str, float] = {}
     for item in leaf_items(items):
-        if item.type != EXPENSE:
+        if item.type != EXPENSE or (when is not None and not active_on(item, when)):
             continue
         key = item.category or UNCATEGORISED
         planned[key] = planned.get(key, 0.0) + rec.monthly_equiv(item)

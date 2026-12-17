@@ -64,6 +64,9 @@ CATALOGUE: tuple[tuple[str, str, str | None], ...] = (
 )
 
 KINDS: dict[str, str] = {name: kind for name, kind, _parent in CATALOGUE}
+# Hand-typed and imported names vary in case, and "Transfer" is the natural singular.
+_FOLDED: dict[str, str] = {**{name.casefold(): kind for name, kind in KINDS.items()},
+                           "transfer": TRANSFER}
 PARENTS: dict[str, str | None] = {name: parent for name, _kind, parent in CATALOGUE}
 
 # A user may type any category. An unknown one is treated as spending, because that is
@@ -75,7 +78,7 @@ DEFAULT_KIND = EXPENSE
 def kind_of(category: str | None) -> str:
     if not category:
         return DEFAULT_KIND
-    return KINDS.get(category, DEFAULT_KIND)
+    return KINDS.get(category) or _FOLDED.get(category.strip().casefold(), DEFAULT_KIND)
 
 
 def parent_of(category: str | None) -> str | None:

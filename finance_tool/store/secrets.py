@@ -195,6 +195,9 @@ class Secrets:
     broken: set[str] = field(default_factory=set, compare=False)
     plaintext: set[str] = field(default_factory=set, compare=False)
     removed: set[str] = field(default_factory=set, compare=False)
+    # The stored text of credentials that could not be decrypted, kept so a save writes
+    # them back verbatim instead of deleting what the owning account could still read.
+    kept: dict[str, str] = field(default_factory=dict, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         """The on-disk shape: known credentials encrypted, extras untouched."""
@@ -203,6 +206,8 @@ class Secrets:
             value = getattr(self, key, None)
             if value:
                 payload[key] = _encode(value, key)
+            elif key in self.kept and key not in self.removed:
+                payload[key] = self.kept[key]
         payload.update({k: v for k, v in self.extra.items() if v})
         return payload
 
@@ -211,6 +216,7 @@ class Secrets:
         known = {}
         broken: set[str] = set()
         plaintext: set[str] = set()
+        kept: dict[str, str] = {}
         for key in SECRET_KEYS:
             stored = data.get(key)
             if isinstance(stored, str) and stored:
@@ -221,11 +227,12 @@ class Secrets:
                 except UndecryptableSecret:
                     known[key] = None
                     broken.add(key)
+                    kept[key] = stored
             else:
                 known[key] = None
         extra = {k: v for k, v in data.items()
                  if k not in SECRET_KEYS and k not in REMOVED_KEYS}
-        return cls(extra=extra, broken=broken, plaintext=plaintext, **known)
+        return cls(extra=extra, broken=broken, plaintext=plaintext, kept=kept, **known)
 
     def has(self, key: str) -> bool:
         return bool(getattr(self, key, None))
@@ -266,6 +273,12 @@ def save_secrets(secrets: Secrets, path: Path | None = None) -> Path:
     target = Path(path) if path is not None else paths.SECRETS_PATH
     target.parent.mkdir(parents=True, exist_ok=True)
     payload = secrets.to_dict()
+    if secrets.broken and target.exists():
+        # Something unreadable is about to be rewritten (a file that did not parse loads
+        # with every key broken and nothing kept), so keep the old file beside it.
+        backup = target.with_name(target.name + ".bak")
+        shutil.copy2(target, backup)
+        _restrict(backup)
     tmp = target.with_name(target.name + ".tmp")
     with open(tmp, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)

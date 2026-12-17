@@ -182,7 +182,7 @@ def _text(row: dict, column: str | None) -> str:
 
 def _date(value: str) -> date | None:
     text = str(value or "").strip()
-    return imp.parse_date(text[:10]) if text else None
+    return imp.parse_date(text) if text else None
 
 
 def _pending(status: str) -> bool:

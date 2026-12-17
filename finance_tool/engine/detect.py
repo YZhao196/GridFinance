@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Iterable, Sequence
 
+from finance_tool.engine import categories as cats
 from finance_tool.engine import recurrence as rec
 from finance_tool.store.entities import EXPENSE, Item, Transaction
 from finance_tool.store.store import StoreView
@@ -126,6 +127,8 @@ def group_by_merchant(
         if txn.date is None:
             continue
         if expenses_only and txn.amount >= 0:
+            continue
+        if cats.is_transfer(txn.category):
             continue
         key = merchant_key(txn.description)
         if not key:

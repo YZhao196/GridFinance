@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import date, datetime
 
 from finance_tool.assistant.context import (
@@ -317,10 +318,66 @@ def propose(store: Store, name: str, args: dict, *, now: datetime | None = None)
     return entry
 
 
+def _expense_problem(args: dict) -> str | None:
+    if not str(args.get("name") or "").strip():
+        return "a name is required"
+    try:
+        amount = float(args.get("amount"))
+    except (TypeError, ValueError):
+        return "amount must be a number"
+    if not math.isfinite(amount):
+        return "amount must be a number"
+    if amount <= 0:
+        return "amount must be greater than zero"
+    rrule = str(args.get("recurrence") or "").strip()
+    if rrule and "FREQ=" not in rrule.upper():
+        return "recurrence must be an RFC 5545 RRULE with FREQ"
+    return None
+
+
+def _write_problem(store: Store, name: str, args: dict) -> str | None:
+    """The error a write would hit on its target or arguments, found before it is queued."""
+    view = store.view()
+    txn_id = str(args.get("transaction_id") or "")
+    category = str(args.get("category") or "").strip()
+    if name in {"set_category", "add_note"} and view.transaction(txn_id) is None:
+        return f"no transaction {args.get('transaction_id')!r}"
+    if name in {"set_category", "create_rule"} and category not in _category_names(view):
+        return f"unknown category {category!r}"
+    if name == "add_note" and not isinstance(args.get("note"), str):
+        return "note must be text"
+    if name == "create_rule":
+        match_type = str(args.get("match_type") or "contains").lower()
+        pattern = str(args.get("pattern") or "").strip()
+        if not pattern:
+            return "a pattern is required"
+        if match_type not in MATCH_TYPES:
+            return f"unknown match type {match_type!r}"
+        if match_type == "regex" and not cat.is_safe_regex(pattern):
+            return "that regex is too complex or unsafe to run"
+    if name == "add_expense":
+        return _expense_problem(args)
+    if name == "append_to_note":
+        if not any(n.id == str(args.get("note_id") or "") for n in store.doc.notes):
+            return f"no note {args.get('note_id')!r}"
+        if not str(args.get("text") or "").strip():
+            return "nothing to append"
+    if name == "append_to_profile" and not str(args.get("text") or "").strip():
+        return "nothing to append"
+    if name == "settle_bill" and store.get("items", str(args.get("item_id") or "")) is None:
+        return f"no plan item {args.get('item_id')!r}"
+    if name == "create_custom_tile" and not (str(args.get("title") or "").strip()
+                                             and str(args.get("sql") or "").strip()):
+        return "a title and a SELECT are required"
+    return None
+
+
 def execute_tool(store: Store, name: str, args: dict | None, *,
                  today: date, now: datetime | None = None, actor: str = "ai",
                  approved: bool = False, can_query_sql: bool = True) -> str:
-    args = args or {}
+    args = {} if args is None else args
+    if not isinstance(args, dict):
+        return _json({"error": "the tool arguments must be an object"})
     if name in set(getattr(store.settings, "ai_tools_off", []) or []):
         return _json({"error": "That tool is turned off in Settings."})
     if name in SQL_TOOLS and not can_query_sql:
@@ -331,6 +388,11 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
     if name in WRITE_TOOLS and not store.settings.ai_writes:
         return _json({"error": "The assistant is read-only. Turn on 'Allow ledger "
                                "edits' in Settings to let it categorise or annotate."})
+    if name in WRITE_TOOLS:
+        # Never queue a change that cannot apply: reject it up front, as Auto mode would.
+        problem = _write_problem(store, name, args)
+        if problem:
+            return _json({"error": problem})
     if name in WRITE_TOOLS and _write_is_untrusted(store, name, args):
         # Imported statement text can smuggle an instruction into the model. A write it
         # could have triggered always waits for a person, even in Auto mode.
@@ -451,18 +513,12 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             return _json({"ok": True, "note_id": note.id, "title": title})
 
         if name == "add_expense":
-            title = str(args.get("name") or "").strip()
-            if not title:
-                return _json({"error": "a name is required"})
-            try:
-                amount = float(args.get("amount"))
-            except (TypeError, ValueError):
-                return _json({"error": "amount must be a number"})
-            if amount <= 0:
-                return _json({"error": "amount must be greater than zero"})
+            problem = _expense_problem(args)
+            if problem:
+                return _json({"error": problem})
+            title = str(args.get("name")).strip()
+            amount = float(args.get("amount"))
             rrule = str(args.get("recurrence") or "").strip()
-            if rrule and "FREQ=" not in rrule.upper():
-                return _json({"error": "recurrence must be an RFC 5545 RRULE with FREQ"})
             item = Item(id=new_id("items"), name=title, type=EXPENSE, amount=amount,
                         start=_date(args.get("start"), today),
                         recurrence={"rrule": rrule} if rrule else None,
@@ -688,7 +744,9 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             txn = view.transaction(str(args["transaction_id"]))
             if txn is None:
                 return _json({"error": f"no transaction {args.get('transaction_id')!r}"})
-            note = str(args.get("note") or "")
+            if not isinstance(args.get("note"), str):
+                return _json({"error": "note must be text"})
+            note = args["note"]
             if txn.note != note:
                 txn.note = note
                 store.version += 1
@@ -766,7 +824,7 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
                                         limit=int(args.get("limit") or 200))
             return _json(result)
 
-    except (KeyError, TypeError, ValueError, StoreError) as exc:
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError, StoreError) as exc:
         return _json({"error": str(exc)})
 
     return _json({"error": f"unknown tool {name!r}"})

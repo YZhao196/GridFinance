@@ -117,7 +117,7 @@ def import_path(
         data = target.read_bytes()
     except OSError as exc:
         reason = f"could not read the file ({exc})"
-        record = _error_record(store, target.name, "", "", reason, now=now)
+        record = _error_record(store, target.name, "", "", reason, account=account, now=now)
         return ImportOutcome(filename=target.name, status="error", error=reason,
                              record_id=record.id)
 
@@ -141,7 +141,7 @@ def import_path(
         reason = "; ".join(parsed.warnings) or "no transaction rows were read"
         record = _error_record(store, target.name, digest, parsed.format, reason,
                                rows_total=parsed.read, rows_skipped=len(parsed.skipped),
-                               now=now)
+                               account=account, now=now)
         return ImportOutcome(filename=target.name, status="error", error=reason,
                              record_id=record.id, warnings=list(parsed.warnings))
 
@@ -149,7 +149,7 @@ def import_path(
     if isinstance(chosen, str):
         record = _error_record(store, target.name, digest, parsed.format, chosen,
                                rows_total=parsed.read, rows_skipped=len(parsed.skipped),
-                               now=now)
+                               account=account, now=now)
         return ImportOutcome(filename=target.name, status="error", error=chosen,
                              record_id=record.id, warnings=list(parsed.warnings))
 
@@ -185,7 +185,7 @@ def import_path(
 
 def _error_record(store: Store, filename: str, digest: str, source_type: str, error: str,
                   *, rows_total: int = 0, rows_skipped: int = 0,
-                  now: datetime | None = None) -> ImportRecord:
+                  account: str | None = None, now: datetime | None = None) -> ImportRecord:
     """A failed import is still history: the file, the reason and when it happened.
 
     A file that keeps failing is recorded once, not once per poll: the inbox will retry
@@ -201,7 +201,7 @@ def _error_record(store: Store, filename: str, digest: str, source_type: str, er
     record = ImportRecord(
         id=new_id("imports"), filename=filename, file_hash=digest,
         source_type=source_type, status="error", error=error,
-        rows_total=rows_total, rows_skipped=rows_skipped,
+        rows_total=rows_total, rows_skipped=rows_skipped, account=account or "",
         imported_at=now or datetime.now(),
     )
     store.add("imports", record)

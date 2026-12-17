@@ -137,6 +137,13 @@ def test_redbark_401_needs_a_reconnect():
     assert caught.value.needs_reconnect is True
 
 
+def test_a_feed_error_body_that_echoes_the_key_is_redacted():
+    stub = Stub(lambda call: sy.Response(400, b"bad request for Bearer sk-FEEDKEY99"))
+    with pytest.raises(sy.SyncError) as caught:
+        feeds.fetch_redbark("sk-FEEDKEY99", since=SINCE, today=TODAY, transport=stub)
+    assert "sk-FEEDKEY99" not in str(caught.value) and "***" in str(caught.value)
+
+
 def test_redbark_rate_limit_is_not_a_reconnect():
     stub = Stub(lambda call: sy.Response(429, b""))
     with pytest.raises(sy.SyncError) as caught:
