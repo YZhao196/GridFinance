@@ -118,9 +118,10 @@ def safe_http_client():
 
 def sdk_limits() -> dict[str, Any]:
     """Client limits for the AI SDKs: a stalled provider must not hold the app for the
-    SDK default of ten minutes and two retries."""
+    SDK default of ten minutes and two retries. No retry: a stalled call is bounded by the
+    60 s read timeout, not doubled to two minutes."""
     httpx = _httpx()
-    return {"timeout": httpx.Timeout(60, connect=5), "max_retries": 1} if httpx else {}
+    return {"timeout": httpx.Timeout(60, connect=5), "max_retries": 0} if httpx else {}
 
 
 def _normalise_base_url(provider: str, url: str | None) -> str:

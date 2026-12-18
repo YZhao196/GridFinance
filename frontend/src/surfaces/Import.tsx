@@ -85,8 +85,8 @@ export function ImportPop({ pop }: { pop: Pop }) {
             </div>
             {err && <Banner kind="err">{err}</Banner>}
             {queue.map((q, i) => (
-              <div class="card" key={i} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 56 }}>
-                <div class="grow"><div class="ell">{q.file.name}</div><div class="label">{size(q.file.size)}{q.text ? ` · ${q.text}` : ""}</div>{q.warnings?.map((w) => <div class="label warn" key={w}>{w}</div>)}</div>
+              <div class="card" key={i} style={{ flexDirection: "row", alignItems: "center", gap: 12, minHeight: 56, flexShrink: 0 }}>
+                <div class="grow"><div class="ell" title={q.file.name}>{q.file.name}</div><div class="label">{size(q.file.size)}{q.text ? ` · ${q.text}` : ""}</div>{q.warnings?.map((w) => <div class="label warn" key={w}>{w}</div>)}</div>
                 <Select label={`Account for ${q.file.name}`} class="" value={q.account} onChange={(v) => setQueue((x) => x.map((y, k) => (k === i ? { ...y, account: v } : y)))} options={[{ id: "", label: "Auto-detect" }, ...accounts.map((a) => ({ id: a.id, label: a.name }))]} />
                 <span style={{ width: 110 }}>{q.status === "waiting" ? <Chip>Waiting</Chip> : q.status === "importing" ? <Busy>Importing</Busy> : q.status === "imported" ? <Chip kind="pos">Imported</Chip> : <Chip kind="neg">Failed</Chip>}</span>
                 <IconButton icon="close" label={`Remove ${q.file.name}`} onClick={() => setQueue((x) => x.filter((_, k) => k !== i))} disabled={q.status === "importing"} />
@@ -94,7 +94,7 @@ export function ImportPop({ pop }: { pop: Pop }) {
             ))}
             {summary && <Banner kind={summary.failed ? "err" : "ok"}><b>{summary.failed ? `${summary.failed} of ${summary.lines.length} failed. Fix the account or the file, then import again.` : "Imported."}</b>{summary.lines.map((s, i) => <div key={i}>{s}</div>)}<button class="link-btn" onClick={() => setTab("history")}>Open import history</button></Banner>}
             <div class="card"><b>Watch folder</b><div class="label">Statements saved to the inbox folder are read when you scan it.</div>
-              <div class="row"><code class="mono ell grow">{scan?.inbox ?? `${boot.value?.data_dir}\\statements\\inbox`}</code><Button small onClick={() => navigator.clipboard?.writeText(scan?.inbox ?? `${boot.value?.data_dir}\\statements\\inbox`).then(() => toast("Copied"))}>Copy</Button><Button small onClick={doScan} disabled={busy}>Scan now</Button></div>
+              <div class="row"><code class="mono ell grow" title={scan?.inbox ?? `${boot.value?.data_dir}\\statements\\inbox`}>{scan?.inbox ?? `${boot.value?.data_dir}\\statements\\inbox`}</code><Button small onClick={() => navigator.clipboard?.writeText(scan?.inbox ?? `${boot.value?.data_dir}\\statements\\inbox`).then(() => toast("Copied"))}>Copy</Button><Button small onClick={doScan} disabled={busy}>Scan now</Button></div>
               <div class="label">Checked every {boot.value?.settings.inbox_poll_minutes} minutes while the app is open. {scan ? `Last scan ${when(scan.at)}: ${scan.text.length ? scan.text.join("; ") : "nothing waiting"}.` : ""}</div></div>
           </PopBody>
           <div class="pop-foot"><span class="grow label">Ctrl+O adds files</span><Button kind="primary" disabled={!waiting || busy} reason="Add a file first" onClick={run}>{busy ? "Importing…" : `Import ${plural(waiting, "file")}`}</Button></div>

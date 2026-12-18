@@ -395,7 +395,7 @@ def test_the_sdk_clients_get_short_timeouts_one_retry_and_the_base_url(monkeypat
 
     client = AnthropicProvider("k", "m", base_url="http://127.0.0.1:1")._client
     assert client.init["base_url"] == "http://127.0.0.1:1"
-    assert client.init["max_retries"] == 1
+    assert client.init["max_retries"] == 0
     assert client.init["timeout"] == ("timeout", 60, 5)
     built = factory.build({"provider": "anthropic", "model": "m", "api_key": "k",
                            "base_url": "http://127.0.0.1:2"})
@@ -468,7 +468,7 @@ def test_the_real_sdk_clients_carry_the_timeout_retry_and_base_url():
                         (OpenAIProvider("k", "m", base_url="http://127.0.0.1:2/v1")._client,
                          "http://127.0.0.1:2/v1")):
         assert client.timeout == httpx.Timeout(60, connect=5)
-        assert client.max_retries == 1
+        assert client.max_retries == 0
         assert client._client.follow_redirects is False
         assert str(client.base_url).rstrip("/") == url
 

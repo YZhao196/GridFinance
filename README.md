@@ -3,7 +3,7 @@
 [![CI](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml/badge.svg)](https://github.com/YZhao196/GridFinance/actions/workflows/ci.yml)
 
 A local-first personal budgeting app: a recurring plan, a reconciled ledger, and the
-dashboard that reads them. **Version 0.3.4 (beta); Windows and macOS.**
+dashboard that reads them. **Version 0.4.0 (beta); Windows and macOS.**
 
 **Run it:** the packaged app opens a native window — WebView2 on Windows, WKWebView on
 macOS — and GridFinance is a desktop program, not a website. `scripts/desktop.py` starts

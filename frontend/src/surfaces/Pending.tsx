@@ -58,7 +58,7 @@ export function ReviewEditor({ id, row, compact, onDone }: { id: string; row?: I
     <div class="col" style={{ gap: 14 }}>
       {t && (
         <div class="col" style={{ gap: 4 }}>
-          <div class="row"><h2 class="grow ell" style={{ margin: 0, fontSize: 18, fontWeight: 600 }}>{t.merchant || t.description}</h2><span class={`mono ${signClass(t.amount)}`} style={{ fontSize: 18 }}>{money(t.amount)}</span></div>
+          <div class="row"><h2 class="grow ell" style={{ margin: 0, fontSize: 18, fontWeight: 600 }} title={t.merchant || t.description || undefined}>{t.merchant || t.description || "Transaction"}</h2><span class={`mono ${signClass(t.amount)}`} style={{ fontSize: 18 }}>{money(t.amount)}</span></div>
           <div class="label">{longDate(t.date)} · {item.account_name || "Unknown account"}{t.merchant && t.description !== t.merchant ? ` · ${t.description}` : ""}</div>
           <div class="row" style={{ gap: 8, marginTop: 4 }}><Chip kind={item.reason === "ai_error" ? "neg" : item.reason === "low_confidence" ? "ai" : "warn"}>{REASONS[item.reason] ?? item.reason}</Chip><span class="label">{item.question}</span></div>
         </div>

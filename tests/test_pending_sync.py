@@ -278,3 +278,15 @@ def test_an_ambiguous_twin_is_left_alone(store):
     _apply(store, _feed(_txn("s1", date(2026, 9, 21), -33.0, False),
                         _txn("s2", date(2026, 9, 22), -33.0, False)))  # two equal candidates
     assert "p1" in _rows(store) and {"s1", "s2"} <= set(_rows(store))
+
+
+def test_a_pending_row_matching_a_bill_marked_paid_by_hand_is_not_dropped(store):
+    from finance_tool.store.entities import EXPENSE, Item
+
+    _apply(store, _feed(_txn("p1", date(2026, 9, 20), -33.0, True),
+                        _txn("p2", date(2026, 9, 21), -12.5, True)))
+    store.doc.items.append(Item(id="d_bill", name="Phone", type=EXPENSE, amount=33.0,
+                                start=date(2026, 9, 1), paid=[date(2026, 9, 19)]))
+    _apply(store, _feed())  # the feed stops returning both pending rows
+
+    assert set(_rows(store)) == {"p1"}  # the paid bill's row stays; the unrelated one goes

@@ -295,6 +295,7 @@ input[type="checkbox"]:not([class]):checked {
 }
 .tab:hover { color: var(--fg); background: var(--hover); }
 .tab.on { background: var(--panel); color: var(--fg); }
+.note-body .tab { max-width: 160px; flex: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* a long note title must not push the other tabs out of sight */
 input[type="range"] { accent-color: var(--fg); max-width: 420px; width: 100%; }
 
 /* ---- tags, pills and chips -------------------------------------------------------- */
@@ -434,6 +435,7 @@ input[type="range"] { accent-color: var(--fg); max-width: 420px; width: 100%; }
 
 /* ---- grids and tables -------------------------------------------------------------- */
 .grid { display: flex; flex-direction: column; min-height: 0; }
+.col > .grid { flex-shrink: 0; } /* a grid beside a footer link scrolls with it; shrinking let rows overlap the link */
 .grid-head {
   display: grid; align-items: center; column-gap: 8px; height: 27px; padding: 0;
   background: transparent; border-bottom: 1px solid var(--line-strong);
@@ -932,6 +934,10 @@ details.disc pre {
 @media (max-width: 1100px) {
   .panes { flex-direction: column; }
   .panes .queue { width: auto; max-height: 38vh; }
+  /* Stacked, the pair scrolls as one; a 38vh queue left the editor a ~120px window with File and Skip below the fold. */
+  .panes { overflow-y: auto; }
+  .panes .queue { flex: none; }
+  .panes .editor-pane { flex: none; overflow-y: visible; align-self: stretch; }
 }
 @media (max-width: 700px) {
   .settings nav { width: 156px; }

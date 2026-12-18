@@ -1,6 +1,6 @@
 # GridFinance end-user licence and terms
 
-_Last updated: 7 December 2026 · applies to GridFinance 0.3.4_
+_Last updated: 7 December 2026 · applies to GridFinance 0.4.0_
 
 These terms govern use of the compiled GridFinance application and any installer supplied
 with it. The source code is separately governed by [`LICENSE`](LICENSE); publishing the

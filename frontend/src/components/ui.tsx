@@ -118,7 +118,9 @@ export function Popout({ title, id, width = 560, height, side = "center", anchor
   if (side === "right") Object.assign(style, { right: "24px", top: "24px", bottom: "24px", maxHeight: "none" });
   else if (side === "anchor" && anchor) {
     const left = Math.max(16, Math.min(window.innerWidth - width - 16, ax + aw - width));
-    Object.assign(style, { left: `${left}px`, top: `${Math.min(window.innerHeight - 120, ay + ah + 8)}px` });
+    // Leave at least ~260px below the top and cap the height to what is left, or a tall list runs off the window.
+    const top = Math.max(16, Math.min(window.innerHeight - 280, ay + ah + 8));
+    Object.assign(style, { left: `${left}px`, top: `${top}px`, maxHeight: `${window.innerHeight - top - 16}px` });
   } else Object.assign(style, { left: "50%", top: "50%", transform: "translate(-50%, -50%)" });
   const closing = id !== undefined && popouts.value.some((p) => p.id === id && p.closing);
   return (

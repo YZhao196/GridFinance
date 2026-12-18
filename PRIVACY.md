@@ -1,6 +1,6 @@
 # Privacy
 
-_Last updated: 13 December 2026 · applies to GridFinance 0.3.4_
+_Last updated: 13 December 2026 · applies to GridFinance 0.4.0_
 
 GridFinance is a local-first desktop budgeting tool. It does not operate a server, an
 account system, analytics or telemetry. The developer receives no ledger, statement or

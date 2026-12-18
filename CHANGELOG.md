@@ -1,6 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-19
+
+Highlights: a QA sweep that fixed 76 reproduced defects, a stalled AI provider or feed can
+no longer freeze the app, undo of approved AI changes survives a restart, bulk edits in
+Spreadsheets are one request, and a UI/UX pass for clipping, focus and contrast.
+
+- **A stalled AI provider or feed no longer blocks the app.** Chat, classify, model lookup,
+  the key test and sync make their network call off the single store thread and commit the
+  result back afterwards, so other requests and writes keep answering. The AI SDK clients
+  now make **no automatic retry**: a stalled call fails after the 60 s read timeout
+  (previously one retry could double that to about two minutes). A transient 429 or 5xx is
+  reported once and the person can send again.
+- **Undo of approved AI changes is durable and precise.** The record of which fields a
+  change touched is stored with the data and survives a restart (kept 24 hours, last 20).
+  Undo restores only those fields, so unrelated edits and background syncs no longer block
+  it; it refuses with a message naming the row if the same fields were edited afterwards.
+- **Batch edits in Spreadsheets.** Bulk set-category (including clearing back to
+  Uncategorised) and bulk delete are one request and one snapshot each, all or nothing.
+- **Due dates.** A day-of-month due earlier than the occurrence's own day falls in the
+  following month (documented in BACKEND). A due day outside 1-31 is treated as unreadable.
+- **Pending feed rows.** Rows you tagged, noted, ruled, linked to a review or transfer, or
+  that match a bill you marked paid (same amount, within five days) are never dropped when
+  a feed stops returning them; a protected row whose bank re-issues it as posted adopts the
+  posted identity instead of doubling. The sync summary reports how many pending rows were
+  settled or dropped.
+- **UI/UX pass.** Long names and huge amounts truncate with a full-value tooltip instead of
+  overflowing; the confirm dialog takes focus and closes on Escape; popouts and menus
+  return focus to their opener; inputs have a visible focus ring; dim and placeholder text
+  meet 4.5:1 contrast; the SQL console wraps at narrow widths and no longer traps Tab
+  (Ctrl+] indents); arrow keys no longer move tiles outside edit mode; Settings controls
+  are named.
 
 - **Bug-fix sweep.** A review of 76 reproduced defects. API request bodies and query
   parameters are validated and return a 4xx with a one-sentence message instead of a 500;
@@ -28,9 +58,9 @@
     1024x640 minimum, the same way it drives the titlebar drag (which now also converts CSS
     to physical pixels). The WebView2-missing dialog now names the download page.
   - *AI client limits vanished with the newest SDKs.* `openai` 3.x and `anthropic` 2.x use
-    `httpx2`; with `import httpx` failing, the 60 s timeout, one retry and the
+    `httpx2`; with `import httpx` failing, the 60 s timeout, the retry limit and the
     no-redirect client were silently dropped. Either library is now found, and a test
-    asserts the real client objects carry the timeout, retry count, base URL and
+    asserts the real client objects carry the timeout, retry limit, base URL and
     `follow_redirects=False` (it is skipped when the SDKs are not installed).
   - *Spent and Gained ignored the canvas period.* A tile without its own period used today's
     month instead of the canvas's, so paging a canvas back left them on the current month;
@@ -57,6 +87,20 @@
   testing. An untrusted signature is treated as invalid by Windows and browsers, adding
   warning signals instead of removing them. Published installers remain self-signed until
   the next release is built with a trusted certificate.
+
+### Known issues in 0.4.0
+
+- The Windows installer in this release is unsigned (no trusted certificate yet), so
+  SmartScreen warns on first run.
+- Window drag and edge resize were verified at 100% display scaling only; higher scaling
+  and mixed-DPI monitors are untested.
+- Real AI providers, Redbark and Google Sheets were tested against local fakes only.
+- A pending bank row can only be matched to a bill you marked paid by amount and date;
+  reconciliation stores no transaction link.
+- Plurals read "1 transactions" / "1 recent changes" on two tiles (backend text), and a
+  goal with an absurd target and no pace shows a date-range error.
+- Escape or an outside click closes an editor popout without a discard prompt; the toast
+  has no pause or dismiss; the light theme tokens exist but nothing selects them.
 
 ## 0.3.4 — 2026-12-14
 

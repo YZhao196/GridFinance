@@ -413,7 +413,7 @@ function Transactions({ data: d, hook, h }: BodyProps) {
   const n = rowsFit(h, 34, 24);
   const cols: Col<Row>[] = [
     { key: "date", label: "Date", width: "60px", render: (r) => <span class="mono">{shortDate(r.detail.split(" · ")[0])}</span> },
-    { key: "label", label: "Description", render: (r) => <span class="ell cell-item">{r.label}</span> },
+    { key: "label", label: "Description", render: (r) => <span class="ell cell-item" title={r.label || undefined}>{r.label || "(no description)"}</span> },
     { key: "acct", label: "Category", width: "150px", render: (r) => { const p = r.detail.split(" · "); return <span class="row" style={{ gap: 6 }}><span class="ell sec" style={{ fontSize: 12 }}>{p[2] ?? ""}</span>{r.tags.includes("review") && <Chip kind="warn">review</Chip>}</span>; } },
     { key: "value", label: "Amount", width: "96px", money: true, render: (r) => <span class={signClass(r.value)}>{money(r.value)}</span> },
   ];
@@ -448,7 +448,7 @@ function Pending({ data: d, hook, h }: BodyProps) {
         <div class="col" style={{ gap: 0 }}>
           {rows.slice(0, rowsFit(h, 40, 90)).map((r, i) => (
             <button class="list-row" key={i} onClick={() => openRef(r.reference)}>
-              <span class="ell">{r.label}</span><span class="mono neg" style={{ fontSize: 13 }}>{money(r.value)}</span>
+              <span class="ell" title={r.label || undefined}>{r.label || "(no description)"}</span><span class={`mono ${signClass(r.value)}`} style={{ fontSize: 13 }}>{money(r.value)}</span>
               <span class="sub" style={{ fontSize: 11, color: /\d+%/.test(r.detail) ? "var(--purple)" : "var(--warning)" }}>{r.detail}</span>
             </button>
           ))}
@@ -542,7 +542,7 @@ function Accounts({ data: d, h }: BodyProps) {
       <Fig v={d.value} cls="h3" />
       <DataGrid cols={[
         { key: "label", label: "Account" },
-        { key: "detail", label: "Detail", width: "160px", render: (r) => <span class="sec ell">{r.detail}</span> },
+        { key: "detail", label: "Detail", width: "160px", render: (r) => <span class="sec ell" title={r.detail}>{r.detail}</span> },
         { key: "value", label: "Balance", width: "110px", money: true, render: (r) => money(r.value) },
       ]} rows={rows.slice(0, rowsFit(h))} onRow={(r) => openRef(r.reference)} empty={d.note ?? "No accounts."} />
     </div>
@@ -985,10 +985,10 @@ function Records_({ data: d, hook, h }: BodyProps) {
   const rows = d.rows ?? [];
   const n = rowsFit(h, 34, 20);
   if (hook === "import_history") {
-    return <div class="col"><div class="row"><span class="fig micro">{count(d.value)}</span><Note d={d} /></div><DataGrid cols={[{ key: "label", label: "File" }, { key: "detail", label: "Result", width: "230px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No imports yet."} /></div>;
+    return <div class="col"><div class="row"><span class="fig micro">{count(d.value)}</span><Note d={d} /></div><DataGrid cols={[{ key: "label", label: "File" }, { key: "detail", label: "Result", width: "230px", render: (r) => <span class="sec ell" title={r.detail}>{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No imports yet."} /></div>;
   }
   if (hook === "rules_overview") {
-    return <div class="col"><div class="row"><span class="fig micro">{count(d.value)}</span><span class="label">active</span></div><DataGrid cols={[{ key: "label", label: "Pattern" }, { key: "detail", label: "Rule", width: "240px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No rules yet."} /></div>;
+    return <div class="col"><div class="row"><span class="fig micro">{count(d.value)}</span><span class="label">active</span></div><DataGrid cols={[{ key: "label", label: "Pattern" }, { key: "detail", label: "Rule", width: "240px", render: (r) => <span class="sec ell" title={r.detail}>{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No rules yet."} /></div>;
   }
   return <AuditBody rows={rows} n={n} note={d.note} />;
 }
@@ -998,8 +998,8 @@ function AuditBody({ rows, n, note }: { rows: Row[]; n: number; note: string | n
   const actors = [...new Set(rows.map((r) => r.reference.actor))];
   return (
     <div class="col" style={{ gap: 6 }}>
-      <div class="row">{["", ...actors].map((a) => <button key={a} class={`chip ${actor === a ? "ai" : ""}`} style={{ border: 0, cursor: "pointer" }} onClick={() => setActor(a)}>{a ? ({ user: "You", ai: "AI", mcp: "MCP" } as any)[a] ?? a : "All"}</button>)}</div>
-      <DataGrid cols={[{ key: "label", label: "Action", width: "150px" }, { key: "detail", label: "Actor and target", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={shown.slice(0, n)} onRow={(r) => openRef(r.reference)} more={shown.length - n} empty={note ?? "No changes logged yet."} />
+      <div class="row">{["", ...actors].map((a) => <button key={a} class={`chip ${actor === a ? "ai" : ""}`} style={{ border: 0, cursor: "pointer" }} aria-pressed={actor === a} onClick={() => setActor(a)}>{a ? ({ user: "You", ai: "AI", mcp: "MCP" } as any)[a] ?? a : "All"}</button>)}</div>
+      <DataGrid cols={[{ key: "label", label: "Action", width: "150px" }, { key: "detail", label: "Actor and target", render: (r) => <span class="sec ell" title={r.detail}>{r.detail}</span> }]} rows={shown.slice(0, n)} onRow={(r) => openRef(r.reference)} more={shown.length - n} empty={note ?? "No changes logged yet."} />
     </div>
   );
 }
