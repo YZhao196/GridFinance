@@ -7,7 +7,12 @@ import { motionOff, revealIn } from "../motion";
 export const SERIES = ["var(--series-1)", "var(--series-2)", "var(--series-3)", "var(--series-4)", "var(--series-5)", "var(--series-6)", "var(--series-7)", "var(--series-8)"];
 
 const tip = signal<{ x: number; y: number; text: string } | null>(null);
-export const showTip = (e: { clientX: number; clientY: number }, text: string) => (tip.value = { x: e.clientX + 12, y: e.clientY + 12, text });
+// shortcut: the box is estimated from the text, not measured; it flips left/up near the window edge.
+export const showTip = (e: { clientX: number; clientY: number }, text: string) => {
+  const lines = text.split("\n");
+  const w = Math.max(...lines.map((l) => l.length)) * 7 + 20, h = lines.length * 16 + 12;
+  tip.value = { x: e.clientX + 12 + w > window.innerWidth ? Math.max(4, e.clientX - 12 - w) : e.clientX + 12, y: e.clientY + 12 + h > window.innerHeight ? Math.max(4, e.clientY - 12 - h) : e.clientY + 12, text };
+};
 export const hideTip = () => (tip.value = null);
 export const TipHost = () => (tip.value ? <div class="chart-tip" style={{ left: tip.value.x, top: tip.value.y }}>{tip.value.text}</div> : null);
 

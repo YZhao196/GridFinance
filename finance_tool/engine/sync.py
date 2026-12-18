@@ -12,6 +12,8 @@ transactions" is the failure mode that makes a user stop trusting the app.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
@@ -232,6 +234,8 @@ class SyncResult:
     settled: int = 0
     provider: str = ""
     failed_accounts: int = 0
+    pending_settled: int = 0
+    pending_dropped: int = 0
 
     @property
     def needs_reconnect(self) -> bool:
@@ -247,6 +251,10 @@ class SyncResult:
         parts = [self.summary.describe()]
         if self.settled:
             parts.append(f"{self.settled} marked paid")
+        if self.pending_settled or self.pending_dropped:
+            parts.append(
+                f"{self.pending_settled} pending transaction(s) settled, "
+                f"{self.pending_dropped} dropped")
         if self.failed_accounts:
             parts.append(f"{self.failed_accounts} account(s) failed")
         if self.skipped_accounts:
@@ -355,8 +363,100 @@ def _start_for(store, provider: str, *, today: date, lookback_days: int) -> date
                    lookback_days=lookback_days)
         for account in store.view().accounts
         if account.external_id and account.provider == provider
+        # A skipped foreign-currency account never advances, so it must not pin the window.
+        and (not account.currency or not store.settings.currency
+             or account.currency.strip().upper() == store.settings.currency.strip().upper())
     ]
     return min(marks) if marks else today - timedelta(days=lookback_days)
+
+
+def _protected_ids(store) -> set[str]:
+    """Ids of transactions something the user or the app acted on points at.
+
+    Reconciliation stores no link from a bank row to a plan occurrence (``Item.paid`` is
+    just a list of dates), so the only recorded link is an assistant ``settle_bill`` audit
+    entry naming the transaction. A row a person marked paid by hand is not detectable.
+    """
+    from finance_tool.engine import transfers
+    from finance_tool.engine.categorise import SEED_PREFIX
+
+    doc = store.doc
+    ids = {item.transaction_id for item in doc.reviews}
+    for entry in doc.audit:
+        ids.add(entry.target)
+        ids.update(re.findall(r"transaction (\S+)", entry.detail or ""))
+    for pair in transfers.detect_transfers(store.view()):
+        ids.update((pair.debit_id, pair.credit_id))
+    ids.update(t.id for t in doc.transactions
+               if t.rule_id and not t.rule_id.startswith(SEED_PREFIX))
+    return ids
+
+
+def _hand_touched(txn, protected: set[str]) -> bool:
+    """A row someone shaped or something refers to (category chosen, note, tag, transfer,
+    user rule, review item, audit link) is never dropped."""
+    return bool(txn.note or txn.tags or imp.cats.is_transfer(txn.category)
+                or txn.category_source not in ("", "rule", "bank")
+                or txn.id in protected)
+
+
+def _settle_pending(store, account: str, usable: list[imp.RawTxn], *, source: str,
+                    since: date | None, prune: bool) -> tuple[int, int]:
+    """Make stored pending rows follow the feed; returns (settled, dropped).
+
+    A pending row whose id comes back posted (or with a new amount) is updated in place;
+    one whose id no longer appears inside the fetched window was replaced under a new id,
+    so it is dropped rather than counted beside its posted twin, unless something refers
+    to it.
+    """
+    held = {t.external_id: t for t in store.doc.transactions
+            if t.account == account and t.external_id and t.status == "pending"}
+    if not held:
+        return 0, 0
+    prints = {p.external_id: p.fingerprint for p in imp.plan_import(
+        [], usable, source=source, account=account, identity_source="import").rows
+        if p.external_id}
+    returned = {raw.external_id for raw in usable if raw.external_id}
+    settled = dropped = 0
+    for raw in usable:
+        txn = held.get(raw.external_id)
+        if txn is None or (raw.status == "pending" and raw.amount == txn.amount
+                           and raw.date == txn.date):
+            continue
+        txn.status, txn.amount, txn.date = raw.status, raw.amount, raw.date
+        txn.fingerprint = prints.get(raw.external_id) or txn.fingerprint
+        settled += 1
+    if prune and since is not None:
+        candidates = {ext: t for ext, t in held.items()
+                      if ext not in returned and t.date and t.date >= since}
+        protected = _protected_ids(store) if candidates else set()
+        stale = {id(t) for t in candidates.values() if not _hand_touched(t, protected)}
+        # A protected row (tagged, noted, ruled...) whose bank re-issued it posted under a new
+        # id IS that transaction: adopt the posted identity so the import sees it as already
+        # held, and the user's tag stays on one row instead of beside a double.
+        known = {t.external_id for t in store.doc.transactions
+                 if t.account == account and t.external_id}
+        twins = [raw for raw in usable if raw.status != "pending" and raw.external_id
+                 and raw.external_id not in known]
+        for t in candidates.values():
+            if id(t) in stale:
+                continue
+            near = [raw for raw in twins if raw.amount == t.amount and raw.date
+                    and abs((raw.date - t.date).days) <= 3]
+            if len(near) != 1:
+                continue  # none, or ambiguous: leave both and let the user decide
+            raw = near[0]
+            twins.remove(raw)
+            t.external_id, t.status, t.date = raw.external_id, raw.status, raw.date
+            t.fingerprint = prints.get(raw.external_id) or t.fingerprint
+            settled += 1
+        if stale:
+            store.doc.transactions[:] = [t for t in store.doc.transactions
+                                         if id(t) not in stale]
+            dropped = len(stale)
+    if settled or dropped:
+        store.version += 1
+    return settled, dropped
 
 
 def apply_fetch(
@@ -368,6 +468,7 @@ def apply_fetch(
     imported_at: datetime | None = None,
     rules: list[Rule] | None = None,
     warn_missing_balance: bool = True,
+    since: date | None = None,
 ) -> SyncResult:
     """Put a feed's accounts and rows through the import pipeline.
 
@@ -384,6 +485,7 @@ def apply_fetch(
     if fetched.skipped_pending:
         warnings.append(f"{fetched.skipped_pending} pending transaction(s) were skipped")
     marks_out: dict[str, int] = {}
+    settled_rows = dropped_rows = 0
 
     for remote in fetched.accounts:
         foreign = bool(remote.currency and remote.currency.upper() != currency)
@@ -432,6 +534,12 @@ def apply_fetch(
                 f"{undated} transaction(s) from {remote.name} had no readable date and "
                 "were not imported")
 
+        done, gone = _settle_pending(
+            store, local.id, usable, source=f"{provider}:{remote.id}", since=since,
+            prune=remote.id not in fetched.failed_ids
+            and store.settings.feed_include_pending)
+        settled_rows += done
+        dropped_rows += gone
         summary = imp.import_rows(
             store, usable, source=f"{provider}:{remote.id}", account=local.id,
             rules=rules, now=imported_at,
@@ -474,6 +582,8 @@ def apply_fetch(
             marks=marks_out,
             provider=provider,
             failed_accounts=len(fetched.errors),
+            pending_settled=settled_rows,
+            pending_dropped=dropped_rows,
         )
 
     return SyncResult(
@@ -485,6 +595,8 @@ def apply_fetch(
         marks=marks_out,
         provider=provider,
         failed_accounts=len(fetched.errors),
+        pending_settled=settled_rows,
+        pending_dropped=dropped_rows,
     )
 
 
@@ -503,23 +615,36 @@ def run_sync(
     transport: Transport | None = None,
     rules: list[Rule] | None = None,
     provider: str | None = None,
+    on_store: Callable[[Callable[[], Any]], Any] | None = None,
 ) -> SyncResult:
-    """What the UI calls: pick a provider, read its credential, sync."""
-    if not store.settings.enable_bank_sync:
-        return SyncResult(ok=False, error=SyncError(
-            "bank sync is turned off in Settings", kind="disabled"))
-    if provider is not None and provider.strip().lower() not in FEED_PROVIDERS:
-        return SyncResult(ok=False, error=SyncError(
-            f"unknown feed provider {provider!r}", kind="disabled"))
-    selected = provider_for(store.view(), secrets, provider)
-    if not selected:
-        return SyncResult(ok=False, error=SyncError(
-            "no bank connection is configured — reconnect required",
-            status=401, kind="unauthorised"))
+    """What the UI calls: pick a provider, read its credential, sync.
+
+    ``on_store`` runs a step on the thread that owns the store, so the network call can
+    happen elsewhere without holding it; without one, every step runs inline.
+    """
+    run = on_store or (lambda fn: fn())
+
+    def prepare():
+        if not store.settings.enable_bank_sync:
+            return SyncResult(ok=False, error=SyncError(
+                "bank sync is turned off in Settings", kind="disabled"))
+        if provider is not None and provider.strip().lower() not in FEED_PROVIDERS:
+            return SyncResult(ok=False, error=SyncError(
+                f"unknown feed provider {provider!r}", kind="disabled"))
+        selected = provider_for(store.view(), secrets, provider)
+        if not selected:
+            return SyncResult(ok=False, error=SyncError(
+                "no bank connection is configured — reconnect required",
+                status=401, kind="unauthorised"))
+        start = _start_for(store, selected, today=today, lookback_days=DEFAULT_LOOKBACK_DAYS)
+        return selected, start, store.settings.feed_include_pending
+
+    planned = run(prepare)
+    if isinstance(planned, SyncResult):
+        return planned
+    selected, start, include_pending = planned
     from finance_tool.engine import feeds
 
-    start = _start_for(store, selected, today=today, lookback_days=DEFAULT_LOOKBACK_DAYS)
-    include_pending = store.settings.feed_include_pending
     try:
         key = secrets.feed_redbark
         if not key:
@@ -529,8 +654,8 @@ def run_sync(
             transport=transport)
     except SyncError as exc:
         return SyncResult(ok=False, error=exc, provider=selected)
-    return apply_fetch(store, fetched, provider=selected, today=today,
-                       imported_at=imported_at, rules=rules)
+    return run(lambda: apply_fetch(store, fetched, provider=selected, today=today,
+                                   imported_at=imported_at, rules=rules, since=start))
 
 
 def high_water_date(store, remote_id: str, provider: str | None = None) -> date | None:

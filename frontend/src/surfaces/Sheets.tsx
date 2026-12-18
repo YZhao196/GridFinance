@@ -7,6 +7,7 @@ import { boot, errorText, openPop, openRef, refresh, sheetFilter, toast } from "
 import { buildXlsx } from "../xlsx";
 
 const STEP = 120;
+const PAGE = 1000; // the most rows the server returns for one request
 interface Res { total: number; sum: number; rows: Txn[] }
 
 export function SheetsPage() {
@@ -33,12 +34,24 @@ export function SheetsPage() {
   const version = boot.value?.version;
   const wrap = useRef<HTMLDivElement>(null);
 
+  /** Up to `want` rows of the current filter, paged by offset because the server caps one request. */
+  const fetchRows = async (want: number): Promise<Res> => {
+    const page = (offset: number, size: number) => api.get<Res>(`/api/transactions${qs({ q, account, type: type === "all" ? "" : type, uncategorised: cat === "uncat", review, include_transfers: transfers, sort: sort.key, dir: sort.dir, offset, limit: size, merchant: f.merchant, category: cat === "uncat" ? "" : cat || f.category, start: f.start, end: f.end })}`);
+    const first = await page(0, Math.min(want, PAGE));
+    const rows = [...first.rows];
+    while (rows.length < Math.min(want, first.total)) {
+      const next = await page(rows.length, Math.min(want - rows.length, PAGE));
+      if (!next.rows.length) break;
+      rows.push(...next.rows);
+    }
+    return { ...first, rows };
+  };
   useEffect(() => { setLimit(STEP); }, [q, account, type, cat, review, transfers, sort.key, sort.dir, f.merchant, f.category, f.start, f.end]);
   useEffect(() => { if (f.type) setType(String(f.type)); }, [f.type]);
   useEffect(() => {
     let live = true;
     const t = setTimeout(() => {
-      api.get<Res>(`/api/transactions${qs({ q, account, type: type === "all" ? "" : type, uncategorised: cat === "uncat", review, include_transfers: transfers, sort: sort.key, dir: sort.dir, offset: 0, limit, merchant: f.merchant, category: cat === "uncat" ? "" : cat || f.category, start: f.start, end: f.end })}`)
+      fetchRows(limit)
         .then((r) => live && (setRes(r), setErr(null))).catch((e) => live && setErr(errorText(e)));
     }, 120);
     return () => { live = false; clearTimeout(t); };
@@ -47,7 +60,7 @@ export function SheetsPage() {
   /** The mockup's Export to Excel: a real .xlsx of the rows the filters select. */
   const exportCsv = async () => {
     try {
-      const all = await api.get<Res>(`/api/transactions${qs({ q, account, type: type === "all" ? "" : type, uncategorised: cat === "uncat", review, include_transfers: transfers, sort: sort.key, dir: sort.dir, offset: 0, limit: 5000, merchant: f.merchant, category: cat === "uncat" ? "" : cat || f.category, start: f.start, end: f.end })}`);
+      const all = await fetchRows(Infinity);
       if (!all.rows.length) { toast("No rows to export"); return; }
       const blob = buildXlsx("Transactions",
         [["Date", "date"], ["Description", "text"], ["Merchant", "text"], ["Account", "text"], ["Category", "text"], ["Amount", "money"]],
@@ -57,7 +70,7 @@ export function SheetsPage() {
       const a = document.createElement("a"); a.href = url; a.download = `gridfinance-transactions-${boot.value?.today ?? "export"}.xlsx`;
       document.body.appendChild(a); a.click();
       setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 500);
-      toast(`Exported ${all.rows.length} rows to Excel`);
+      toast(all.rows.length < all.total ? `Exported ${all.rows.length} of ${all.total} rows to Excel` : `Exported ${all.rows.length} rows to Excel`);
     } catch (e) { toast(errorText(e)); }
   };
   const sortBy = (key: string) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "date" || key === "amount" ? "desc" : "asc" }));
@@ -69,7 +82,9 @@ export function SheetsPage() {
   const undo = useRef<Change[][]>([]);
   const redo = useRef<Change[][]>([]);
   const apply = async (changes: Change[], dir: "from" | "to") => {
-    for (const c of changes) await api.put(`/api/e/transactions/${c.id}`, { category: c[dir] });
+    // One row is a plain edit; several are one batch (one snapshot, all or nothing).
+    if (changes.length === 1) await api.put(`/api/e/transactions/${changes[0].id}`, { category: changes[0][dir] });
+    else await api.post("/api/transactions/category", { changes: changes.map((c) => ({ id: c.id, category: c[dir] })) });
     await refresh();
   };
   const commit = async (changes: Change[], message = "Saved") => {
@@ -98,7 +113,7 @@ export function SheetsPage() {
     const ids = [...picked];
     if (!ids.length) return;
     ask(`Delete ${ids.length} transaction${ids.length === 1 ? "" : "s"}?`, rows.filter((r) => picked.has(r.id)).slice(0, 3).map((r) => r.description).join(", ") + (ids.length > 3 ? ` and ${ids.length - 3} more` : "") + ". This cannot be undone, but the store keeps a revision first.", "Delete", async () => {
-      try { for (const id of ids) await api.del(`/api/e/transactions/${id}`); setPicked(new Set()); await refresh(); toast(`${ids.length} deleted`); } catch (e) { toast(errorText(e)); }
+      try { await api.post("/api/transactions/delete", { ids }); setPicked(new Set()); await refresh(); toast(`${ids.length} deleted`); } catch (e) { toast(errorText(e)); }
     }, true);
   };
   useEffect(() => {
@@ -106,8 +121,8 @@ export function SheetsPage() {
     window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
   }, [picked, rows]);
   // Keep the table readable as the window narrows: drop the least important columns first.
-  const showAccount = winW >= 900;
-  const showCategory = winW >= 640;
+  const showAccount = winW >= 1100;
+  const showCategory = winW >= 800;
   const heads: [string, string, string][] = [
     ["date", "Date", "86px"], ["description", "Description", ""],
     ...(showAccount ? [["account", "Account", "130px"] as [string, string, string]] : []),
@@ -115,7 +130,8 @@ export function SheetsPage() {
     ["amount", "Amount", "110px"],
   ];
   const template = `36px ${heads.map(([, , w]) => w || "minmax(0, 1fr)").join(" ")}`;
-  const cats = boot.value?.categories.names ?? [];
+  // "Uncategorised" is the toolbar's own option and the cell editor's blank, not a category to pick.
+  const cats = (boot.value?.categories.names ?? []).filter((c) => c !== "Uncategorised");
   return (
     <div class="page">
       <div class="toolbar sheets-toolbar" style={{ flexWrap: "wrap" }}>
@@ -169,14 +185,14 @@ export function SheetsPage() {
                     </select>
                   ) : <><span class="ell">{t.category ?? <span class="muted">Uncategorised</span>}</span>{t.needs_review && <Chip kind="warn">review</Chip>}</>}
                 </span>}
-                <span class={`money ${signClass(t.amount)}`}>{money(t.amount)}</span>
+                <span class={`money ${signClass(t.amount)}`} title={money(t.amount)}>{money(t.amount)}</span>
               </div>
             ))}
           </div>
         </div>
         {res && <div class="row" style={{ paddingTop: 8 }}>
-          <span class="label">{res.total === 0 ? "0 transactions" : `1–${Math.min(limit, res.total)} of ${res.total}`} · net <span class={`mono ${signClass(res.sum)}`}>{money(res.sum, { sign: true })}</span></span><span class="grow" />
-          {res.total > limit && <Button small onClick={() => setLimit(limit + STEP)}>Show {Math.min(STEP, res.total - limit)} more</Button>}
+          <span class="label">{res.total === 0 ? "0 transactions" : `1–${rows.length} of ${res.total}`} · net <span class={`mono ${signClass(res.sum)}`}>{money(res.sum, { sign: true })}</span></span><span class="grow" />
+          {res.total > rows.length && <Button small onClick={() => setLimit(limit + STEP)}>Show {Math.min(STEP, res.total - rows.length)} more</Button>}
         </div>}
       </div>
     </div>

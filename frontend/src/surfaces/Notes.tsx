@@ -2,8 +2,8 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { Button, Markdown, Popout, PopBody, ask } from "../components/ui";
 import { errorText, refresh, toast, type Pop } from "../state";
+import { DRAFT, withDraft, type Note } from "../notes";
 
-interface Note { id: string; title: string; body: string; order: number }
 
 /** The notepad: tabs, a markdown editor and a Preview toggle (§6.3). Also used in a popout. */
 export function NotesEditor({ compact, focusId }: { compact?: boolean; version?: number; focusId?: string }) {
@@ -15,11 +15,7 @@ export function NotesEditor({ compact, focusId }: { compact?: boolean; version?:
 
   const load = async (select?: string) => {
     try {
-      let rows = (await api.get<{ rows: Note[] }>("/api/e/notes")).rows;
-      if (!rows.length) {
-        // An empty notepad is one blank tab, never a vanished tile (§8).
-        rows = [await api.post<Note>("/api/e/notes", { title: "Untitled", body: "", order: 0 })];
-      }
+      const rows = withDraft((await api.get<{ rows: Note[] }>("/api/e/notes")).rows);
       rows.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
       setNotes(rows);
       setCur((c) => select ?? (c && rows.some((r) => r.id === c) ? c : rows[0].id));
@@ -30,10 +26,12 @@ export function NotesEditor({ compact, focusId }: { compact?: boolean; version?:
   const note = notes.find((n) => n.id === cur) ?? notes[0];
   const patch = async (id: string, body: Partial<Note>, reload = false) => {
     setNotes((ns) => ns!.map((n) => (n.id === id ? { ...n, ...body } : n)));
-    try { await api.put(`/api/e/notes/${id}`, body); if (reload) await load(); refresh(); } catch (e) { toast(errorText(e)); }
+    try {
+      if (id === DRAFT) { const n = await api.post<Note>("/api/e/notes", { title: "Untitled", body: "", order: 0, ...body }); await load(n.id); refresh(); return; }
+      await api.put(`/api/e/notes/${id}`, body); if (reload) await load(); refresh(); } catch (e) { toast(errorText(e)); }
   };
   const add = async () => { const n = await api.post<Note>("/api/e/notes", { title: "Untitled", body: "", order: notes.length }); await load(n.id); setPreview(false); };
-  const del = (n: Note) => ask("Delete this note?", `"${n.title || "Untitled"}" and its text will be deleted.`, "Delete note", async () => { await api.del(`/api/e/notes/${n.id}`); await load(); refresh(); }, true);
+  const del = (n: Note) => ask("Delete this note?", `"${n.title || "Untitled"}" and its text will be deleted.`, "Delete note", async () => { if (n.id !== DRAFT) await api.del(`/api/e/notes/${n.id}`); await load(); refresh(); }, true);
   return (
     <div class="note-body" style={{ gap: 6 }}>
       <div class="tabs" role="tablist" aria-label="Notes" onKeyDown={(e) => {

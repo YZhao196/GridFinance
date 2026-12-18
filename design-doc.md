@@ -230,7 +230,7 @@ is no third way to ask what happens in a month.
 | `amount` | float | Positive; sign comes from `type`, never stored negative. |
 | `start`, `end` | ISO date, `end` nullable | `end = null` means open-ended. |
 | `recurrence` | object \| null | `null` = one-off. See §11. |
-| `due` | str \| null | Day-of-month or a date; feeds due-soon/overdue. |
+| `due` | str \| null | Day-of-month or a date; feeds due-soon/overdue. A day-of-month earlier than the occurrence's day means the following month's. |
 | `priority` | int | Ordering and emphasis within a period. |
 | `tags` | [str] | |
 | `note` | str | |

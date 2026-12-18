@@ -268,3 +268,32 @@ def test_macos_migrates_a_legacy_plaintext_value_to_the_keychain(tmp_path, monke
 
     assert json.loads(path.read_text())["feed_redbark"] == "keychain:feed_redbark"
     assert keychain.items["feed_redbark"] == "legacy"
+
+
+def test_saving_keeps_credentials_that_could_not_be_decrypted(tmp_path):
+    path = tmp_path / "secrets.json"
+    ok = "plain:" + base64.b64encode(b"k").decode()
+    path.write_text(json.dumps({"llm_openai": "dpapi:AAAA", "llm_anthropic": ok}),
+                    encoding="utf-8")
+    loaded = load_secrets(path)
+    assert loaded.broken == {"llm_openai"}
+
+    loaded.set("llm_custom", "c")
+    save_secrets(loaded, path)
+
+    assert json.loads(path.read_text(encoding="utf-8"))["llm_openai"] == "dpapi:AAAA"
+    loaded = load_secrets(path)
+    loaded.revoke("llm_openai")
+    save_secrets(loaded, path)
+    assert "llm_openai" not in json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_saving_over_an_unparseable_file_keeps_a_backup(tmp_path):
+    path = tmp_path / "secrets.json"
+    path.write_text("{garbage", encoding="utf-8")
+    loaded = load_secrets(path)
+    loaded.set("llm_custom", "c")
+
+    save_secrets(loaded, path)
+
+    assert (tmp_path / "secrets.json.bak").read_text(encoding="utf-8") == "{garbage"

@@ -302,3 +302,11 @@ def test_the_status_exposes_no_secret_and_explains_missing_tailscale(tmp_path, m
         assert layout["device"]["id"].startswith("device_")
     finally:
         server.close()
+
+
+def test_peer_hosts_are_limited_to_tailscale_and_loopback():
+    for ok in ("127.0.0.1", "100.101.102.103", "fd7a:115c:a1e0::1", "desk.tail.ts.net"):
+        assert ls.clean_host(ok) == ok
+    for bad in ("1.2.3.4", "127.0.0.2.evil", "192.168.1.5", "example.com", "evil.ts.net.com"):
+        with pytest.raises(ls.LayoutSyncError, match="not a Tailscale address"):
+            ls.clean_host(bad)

@@ -193,3 +193,10 @@ def test_five_wrong_pins_lock_the_gate(tmp_path):
     status, payload = api.get("/cds-au/v1/banking/accounts", {"X-PIN": "12345678"})
     assert status == 429
     assert payload["errors"][0]["code"] == "too-many-attempts"
+
+
+def test_hash_pin_rejects_pins_outside_8_to_32_digits():
+    for bad in ("1", "1234567", "1" * 33, "1234abcd", ""):
+        with pytest.raises(ValueError, match="8 to 32 digits"):
+            hash_pin(bad)
+    assert hash_pin("1" * 32)

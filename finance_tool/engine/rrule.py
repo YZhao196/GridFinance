@@ -350,6 +350,8 @@ class RRule:
             # combination of two selections, or an unaligned interval, still needs the walk.
             if self.bysetpos or (self.bymonthday and self.byday):
                 return self._cycle_rate()
+            if self.bymonth and self.interval != 1:
+                return self._cycle_rate()
             month_factor = (len(self.bymonth) / 12.0) if self.bymonth else 1.0
             if self.bymonthday:
                 if self.interval != 1:
@@ -373,6 +375,8 @@ class RRule:
                 if self.interval != 1:
                     return self._cycle_rate()
                 return len(self.bymonth) / 12.0
+            if self._selections_can_coincide():
+                return self._cycle_rate()
             if self.bymonthday:
                 return len(self.bymonthday) / self.interval
             if self.byday:
@@ -393,11 +397,22 @@ class RRule:
                     per_month = len(self.byday)
             else:
                 per_month = 1
-            if self.bysetpos:
+            if self.bysetpos or self._selections_can_coincide():
                 return self._cycle_rate()
             return months * per_month / (12 * self.interval)
 
         return 0.0
+
+    def _selections_can_coincide(self) -> bool:
+        """Whether two selections in one month can land on the same date.
+
+        Days past the 28th and "last" days clamp to the month's end, and a 5th weekday
+        clamps to the 4th, so counting selections would over-count; the walk is exact.
+        """
+        if len(self.bymonthday) > 1 and any(d < 0 or d > 28 for d in self.bymonthday):
+            return True
+        ordinals = [o for o, _w in self.byday]
+        return len(ordinals) > 1 and any(o < 0 or o > 4 for o in ordinals)
 
     def _cycle_rate(self) -> float:
         return _cycle_count(self) / _CYCLE_MONTHS

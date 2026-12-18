@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +116,7 @@ in. Dates are ISO strings (YYYY-MM-DD), so they compare lexicographically.
 
 
 SCHEMA_DOC = _schema_doc()
+QUERY_SECONDS = 3.0
 
 
 def run_query(sql: str, *, path: Path | None = None, limit: int = 200) -> dict[str, Any]:
@@ -134,11 +136,16 @@ def run_query(sql: str, *, path: Path | None = None, limit: int = 200) -> dict[s
     connection = dbm.connect(target, create=False)
     try:
         connection.set_authorizer(_authorizer)
+        deadline = time.monotonic() + QUERY_SECONDS
+        # A non-zero return aborts the statement, so a runaway CTE cannot hold the worker.
+        connection.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
         cap = max(1, min(int(limit), 5000))
         cursor = connection.execute(f"SELECT * FROM ({text}) LIMIT {cap}")
         columns = [description[0] for description in cursor.description]
         rows = [dict(row) for row in cursor.fetchall()]
     except sqlite3.DatabaseError as exc:
+        if time.monotonic() > deadline:
+            raise ValueError(f"The query took longer than {QUERY_SECONDS:g} seconds and was stopped.") from exc
         raise ValueError(str(exc)) from exc
     finally:
         connection.close()

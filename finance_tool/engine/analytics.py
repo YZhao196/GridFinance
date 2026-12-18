@@ -228,7 +228,8 @@ def metrics(
     A trailing window rather than the current period, because "average income" over one
     month is not an average.
     """
-    window_end = span[1]
+    # Whole periods only: a week lens must not clip the last month to the lens end.
+    window_end = per.range_for_lens(lens, span[1])[1]
     window_start = per.add_months(per.month_start(window_end), -(max(1, months) - 1))
     points = history(view, window_start, window_end, lens=lens)
     count = len(points)
@@ -742,4 +743,4 @@ def month_over_month(
     for _ in range(max(1, periods) - 1):
         start = per.previous_range(lens, (start, start))[0]
     first = per.range_for_lens(lens, start)[0]
-    return history(view, first, span[1], lens=lens)
+    return history(view, first, per.range_for_lens(lens, span[1])[1], lens=lens)

@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import sqlite3
 import time
@@ -43,6 +44,8 @@ log = logging.getLogger("gridfinance.httpapi")
 
 def hash_pin(pin: str) -> str:
     """Hash a PIN with a random salt and PBKDF2; never store a raw digest."""
+    if not re.fullmatch(r"\d{8,32}", str(pin)):
+        raise ValueError("A PIN is 8 to 32 digits.")
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", str(pin).encode("utf-8"), salt, PIN_ITERATIONS)
     return "pbkdf2-sha256${}${}${}".format(

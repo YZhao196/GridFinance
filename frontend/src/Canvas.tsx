@@ -8,7 +8,7 @@ import { money } from "./format";
 import {
   GAP, HEADROOM, MARGIN_X, MARGIN_Y, PITCH, canvasHeight, colsFor, compact, hPx, place, wPx, xPx, yPx, type Item, type Push,
 } from "./grid";
-import { active, anchor, boot, closePop, editing, lens, openPop, popouts, refresh, saveLayout, tileData, toast, type Pop } from "./state";
+import { active, anchor, boot, closePop, editing, lens, loadTiles, openPop, popouts, refresh, saveLayout, tileData, toast, type Pop } from "./state";
 import { TileCard } from "./tiles/Tile";
 import { fadeOut, popIn } from "./motion";
 
@@ -171,7 +171,7 @@ export function Canvas() {
   };
 
   const onKey = (id: string) => (e: KeyboardEvent) => {
-    if (e.target !== e.currentTarget || !ARROWS[e.key]) return;
+    if (!editing.value || e.target !== e.currentTarget || !ARROWS[e.key]) return;
     e.preventDefault();
     const it = stored.find((i) => i.id === id)!;
     const d = ARROWS[e.key];
@@ -270,7 +270,8 @@ export function addTile(def: TileDef) {
   if (c.widgets.some((w) => w.widget === def.hook)) return;
   // The mockup places a new widget at the bottom of the canvas, not in the first gap.
   const y = c.widgets.reduce((m, w) => Math.max(m, w.y + w.h), 0);
-  saveLayout([...c.widgets, { widget: def.hook, x: 0, y, w: def.size[0], h: def.size[1], config: {} }]);
+  // loadTiles: a placed tile has no data until it is asked for, so it would spin until the next refresh.
+  saveLayout([...c.widgets, { widget: def.hook, x: 0, y, w: def.size[0], h: def.size[1], config: {} }]).then(loadTiles);
   toast(`${def.name} added at the bottom`);
   // The new tile scales in and is brought into view, as in the mockup.
   setTimeout(() => {

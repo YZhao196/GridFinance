@@ -23,8 +23,9 @@ class FakeMCPServer:
         self.tools = {}
         self.resources = {}
 
-    def tool(self):
+    def tool(self, description=None):
         def decorate(function):
+            function.description = description or function.__doc__
             self.tools[function.__name__] = function
             return function
         return decorate
@@ -115,3 +116,13 @@ def test_the_real_sdk_can_build_the_server_when_installed(tmp_path):
         assert create_server(store, today=TODAY) is not None
     finally:
         store.close()
+
+
+def test_query_sql_carries_the_schema_as_its_description(tmp_path, monkeypatch):
+    _install_fake(monkeypatch)
+    from finance_tool.mcp_server import create_server
+
+    store = _store(tmp_path)
+    tool = create_server(store, today=TODAY).tools["query_sql"]
+    assert "transactions(" in tool.description
+    store.close()

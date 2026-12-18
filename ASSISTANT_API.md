@@ -12,7 +12,7 @@ audit log apply exactly as they do in the app.
 ## Prerequisites
 
 - A GridFinance store at `data/` (the folder this checkout uses by default).
-- A **PIN** set in `secrets.json`, because the HTTP bridge requires one. Set it with:
+- A **PIN** (8–32 digits) set in `secrets.json`, because the HTTP bridge requires one. The command refuses any other PIN. Set it with:
 
 ```powershell
 python -c "from finance_tool.httpapi import hash_pin; from finance_tool.store.secrets import load_secrets, save_secrets; s = load_secrets(); s.app_pin_hash = hash_pin(input('PIN: ')); save_secrets(s)"
@@ -95,7 +95,7 @@ returns `401` without the right PIN and `503` if no PIN is configured.
 | `GET /context` | — | `{"context": "Accounts: …"}` |
 | `GET /hooks` | — | `{"hooks": […], "account_scoped": […]}` |
 | `GET /models` | — | Provider, model, configured flag, and the models that provider reports |
-| `GET /tiles/{hook}?lens=month&anchor=2026-11-01&account=a_1&include_transfers=true` | — | That tile's `WidgetData`: `value`, `series`, `rows`, `note`, `extra`, `period` |
+| `GET /tiles/{hook}?lens=month&anchor=2026-11-01&account=a_1&include_transfers=true` | — | `{"hook": …, "period": [start, end], "data": {"value", "delta", "sign", "note", "series", "rows", "extra"}}`; `data` is `null` when the tile has nothing to show |
 | `POST /query` | `{"sql":"SELECT …","limit":200}` | `{"columns": […], "rows": […], "count": N}` |
 | `POST /ask` | `{"message":"…","context":"…"}` | `{"ok":true,"reply":"…","tools_used": […]}` |
 
@@ -135,7 +135,10 @@ Errors are `{"error":"…"}`. They are sentences meant to be shown, not stack tr
 
 - Body: 1 MB.
 - Message: 8,000 characters.
-- SQL: one `SELECT`/`WITH`, limit clamped by `query.run_query` (5,000).
+- SQL: one `SELECT`/`WITH`, limit clamped by `query.run_query` (5,000); a statement
+  running longer than 3 seconds is stopped with a 400.
+- Writes while the desktop app is open: the app reloads on its next save and asks you to
+  repeat that one change; changes queued by MCP then appear. Closing the app first avoids it.
 - Store: opened read-only for reads; `/ask` opens it writable so the transcript and any
   allowed tool write can be saved.
 
@@ -149,7 +152,7 @@ Errors are `{"error":"…"}`. They are sentences meant to be shown, not stack tr
   database, which does not contain them.
 - SQL is read-only in SQLite (a `mode=ro` connection plus an authorizer), not just checked
   for keywords.
-- `/ask` cannot elevate writes. The finance assistant's `ai_writes` switch, audit entries
+- `/ask` cannot elevate writes. The finance assistant's *What the assistant may change* setting (`ai_writes`), audit entries
   and `before-ai` revision are the same ones the app uses.
 - Questions and replies are persisted in the assistant transcript, so the user can see what
   an external assistant asked.

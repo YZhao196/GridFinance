@@ -143,6 +143,17 @@ def test_items_can_be_created_edited_and_deleted_and_every_write_is_audited(serv
     assert actions[:3] == ["delete", "edit", "create"]
 
 
+def test_an_item_with_end_before_start_or_a_bad_due_day_is_a_400(server):
+    base = {"name": "Gym", "type": "expense", "amount": 30.0, "start": "2026-10-07",
+            "recurrence": {"rrule": "FREQ=MONTHLY"}}
+    status, payload = call(server, "POST", "/api/e/items", base | {"end": "2026-09-01"})
+    assert status == 400 and "End date" in payload["error"]
+    for bad in ("45", "0", "abc"):
+        assert call(server, "POST", "/api/e/items", base | {"due": bad})[0] == 400
+    for good in ("31", "2026-10-20"):
+        ok(server, "POST", "/api/e/items", base | {"due": good})
+
+
 def test_an_account_that_still_has_transactions_cannot_be_deleted(server):
     status, payload = call(server, "DELETE", "/api/e/accounts/a_everyday")
     assert status == 409 and "transactions" in payload["error"]
@@ -673,3 +684,34 @@ def test_a_revision_reason_cannot_escape_backups(server, tmp_path):
     files = list((tmp_path / "backups").glob("*.db"))
     assert files
     assert all(".." not in f.name for f in files)
+
+
+def test_a_second_server_cannot_bind_over_a_live_listener_and_a_restart_can(tmp_path):
+    import socket
+    with socket.socket() as listener:
+        # Like http.server, which is what a stale instance of this app would be.
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with pytest.raises(OSError):
+            webapp.Server(tmp_path, port=listener.getsockname()[1])
+    first = webapp.Server(tmp_path, port=0)
+    port = first.port
+    threading.Thread(target=first.httpd.serve_forever, daemon=True).start()
+    urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5).read()
+    first.httpd.shutdown()
+    first.close()
+    webapp.Server(tmp_path, port=port).close()
+
+
+def test_viewing_a_fresh_store_writes_no_notes_and_no_audit_entries(tmp_path):
+    """Opening the dashboard (bootstrap, every tile, the notepad's list) must not write user data."""
+    srv = webapp.Server(tmp_path, port=0, today=date(2026, 10, 7))
+    try:
+        boot = ok(srv, "GET", "/api/bootstrap")
+        tiles = [{"key": h, "hook": h, "config": {}} for h in boot["hooks"]]
+        ok(srv, "POST", "/api/tiles", {"tiles": tiles})
+        assert ok(srv, "GET", "/api/e/notes")["rows"] == []
+        assert ok(srv, "GET", "/api/audit")["rows"] == []
+    finally:
+        srv.close()

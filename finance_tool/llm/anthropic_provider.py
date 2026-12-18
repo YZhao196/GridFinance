@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from typing import Any
 
@@ -13,6 +14,7 @@ from finance_tool.llm.base import (
     ToolSpec,
     json_object,
     parse_classifications,
+    redact,
 )
 
 CLASSIFY_SYSTEM = (
@@ -28,20 +30,35 @@ CLASSIFY_SYSTEM = (
 class AnthropicProvider:
     name = "anthropic"
 
-    def __init__(self, api_key: str, model: str, effort: str = "high"):
+    def __init__(self, api_key: str, model: str, effort: str = "high",
+                 base_url: str | None = None):
         import anthropic
 
         self._anthropic = anthropic
-        from finance_tool.llm.factory import safe_http_client
+        from finance_tool.llm.factory import safe_http_client, sdk_limits
 
         client_kwargs: dict[str, Any] = {}
         http_client = safe_http_client()
         if http_client is not None:
             # A redirected request could downgrade an HTTPS endpoint to plaintext.
             client_kwargs["http_client"] = http_client
-        self._client = anthropic.Anthropic(api_key=api_key, **client_kwargs)
+        self._client = anthropic.Anthropic(api_key=api_key, base_url=base_url or None,
+                                        **sdk_limits(), **client_kwargs)
+        self._secret = api_key
         self._model = model
         self._effort = effort
+
+    @staticmethod
+    def _unreadable() -> LLMError:
+        return LLMError("anthropic returned a response the app could not read; "
+                        "check the endpoint URL and model.")
+
+    def _status_error(self, exc: Exception) -> LLMError:
+        return LLMError(f"anthropic API error ({exc.status_code}): "
+                        f"{redact(exc.message, self._secret)}")
+
+    def _connect_error(self, exc: Exception) -> LLMError:
+        return LLMError(f"Could not reach anthropic: {redact(exc, self._secret)}")
 
     def _messages(self, messages: list[dict]) -> list[dict]:
         out: list[dict] = []
@@ -105,6 +122,13 @@ class AnthropicProvider:
             kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
             kwargs["max_tokens"] = max(max_tokens, budget + 1024)
 
+        params = inspect.signature(self._client.messages.create).parameters
+        if "thinking" in kwargs and "thinking" not in params and not any(
+                p.kind is p.VAR_KEYWORD for p in params.values()):
+            # An old SDK would raise TypeError on the keyword: it simply cannot think.
+            kwargs.pop("thinking")
+            kwargs["max_tokens"] = max_tokens
+
         try:
             response = self._client.messages.create(**kwargs)
         except self._anthropic.APIStatusError as exc:
@@ -116,16 +140,13 @@ class AnthropicProvider:
                 try:
                     response = self._client.messages.create(**kwargs)
                 except self._anthropic.APIStatusError as retry:
-                    raise LLMError(
-                        f"anthropic API error ({retry.status_code}): {retry.message}"
-                    ) from retry
+                    raise self._status_error(retry) from retry
                 except self._anthropic.APIConnectionError as retry:
-                    raise LLMError(f"Could not reach anthropic: {retry}") from retry
+                    raise self._connect_error(retry) from retry
             else:
-                raise LLMError(
-                    f"anthropic API error ({exc.status_code}): {exc.message}") from exc
+                raise self._status_error(exc) from exc
         except self._anthropic.APIConnectionError as exc:
-            raise LLMError(f"Could not reach anthropic: {exc}") from exc
+            raise self._connect_error(exc) from exc
 
         if getattr(response, "stop_reason", None) == "refusal":
             detail = getattr(response, "stop_details", None)
@@ -133,25 +154,28 @@ class AnthropicProvider:
                       or getattr(detail, "category", None) or "no detail")
             raise LLMError(f"The model declined this request ({reason}).")
 
-        text = "".join(block.text for block in response.content
-                       if getattr(block, "type", "") == "text")
-        thinking = "".join(
-            getattr(block, "thinking", "") for block in response.content
-            if getattr(block, "type", "") == "thinking")
-        calls = [
-            ToolCall(id=block.id, name=block.name, arguments=dict(block.input))
-            for block in response.content if getattr(block, "type", "") == "tool_use"
-        ]
-        raw = []
-        for block in response.content:
-            if hasattr(block, "model_dump"):
-                raw.append(block.model_dump())
-            else:
-                data = {"type": getattr(block, "type", "")}
-                for name in ("text", "thinking", "signature", "id", "name", "input"):
-                    if hasattr(block, name):
-                        data[name] = getattr(block, name)
-                raw.append(data)
+        try:
+            text = "".join(block.text for block in response.content
+                           if getattr(block, "type", "") == "text")
+            thinking = "".join(
+                getattr(block, "thinking", "") for block in response.content
+                if getattr(block, "type", "") == "thinking")
+            calls = [
+                ToolCall(id=block.id, name=block.name, arguments=dict(block.input))
+                for block in response.content if getattr(block, "type", "") == "tool_use"
+            ]
+            raw = []
+            for block in response.content:
+                if hasattr(block, "model_dump"):
+                    raw.append(block.model_dump())
+                else:
+                    data = {"type": getattr(block, "type", "")}
+                    for name in ("text", "thinking", "signature", "id", "name", "input"):
+                        if hasattr(block, name):
+                            data[name] = getattr(block, name)
+                    raw.append(data)
+        except (ValueError, AttributeError, IndexError, TypeError) as exc:
+            raise self._unreadable() from exc
         return AssistantTurn(text=text, tool_calls=calls,
                              stop_reason=getattr(response, "stop_reason", None) or "end_turn",
                              thinking=thinking, raw=raw)
@@ -179,10 +203,13 @@ class AnthropicProvider:
                 messages=[{"role": "user", "content": [{"type": "text", "text": prompt}]}],
             )
         except self._anthropic.APIStatusError as exc:
-            raise LLMError(f"anthropic API error ({exc.status_code}): {exc.message}") from exc
+            raise self._status_error(exc) from exc
         except self._anthropic.APIConnectionError as exc:
-            raise LLMError(f"Could not reach anthropic: {exc}") from exc
+            raise self._connect_error(exc) from exc
 
-        text = next((block.text for block in response.content
-                     if getattr(block, "type", "") == "text"), "")
+        try:
+            text = next((block.text for block in response.content
+                         if getattr(block, "type", "") == "text"), "")
+        except (ValueError, AttributeError, IndexError, TypeError) as exc:
+            raise self._unreadable() from exc
         return parse_classifications(json_object(text))

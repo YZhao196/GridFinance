@@ -30,6 +30,7 @@ from finance_tool import paths
 from finance_tool.assistant import chat
 from finance_tool.assistant.context import finance_context
 from finance_tool.assistant.tools import execute_tool
+from finance_tool.engine import periods as per
 from finance_tool.hooks import library as hooks
 from finance_tool.hooks.scope import ACCOUNT_SCOPED
 from finance_tool.httpapi import PinLimiter, verify_pin
@@ -156,8 +157,18 @@ class Api:
                 "anchor": (query.get("anchor") or [""])[0],
                 "config": config,
             }
+            if arguments["lens"] not in per.LENSES:
+                raise ApiError(400, f"lens must be one of {', '.join(per.LENSES)}")
+            if arguments["anchor"]:
+                try:
+                    date.fromisoformat(arguments["anchor"])
+                except ValueError:
+                    raise ApiError(400, f"{arguments['anchor']!r} is not an ISO date") from None
             store = self._load()
             try:
+                wanted = config.get("account")
+                if wanted and wanted != "total" and store.get("accounts", wanted) is None:
+                    raise ApiError(400, f"unknown account {wanted!r}")
                 payload = json.loads(execute_tool(store, "read_tile", arguments,
                                                   today=self._day()))
             finally:
@@ -178,7 +189,10 @@ class Api:
 
         if route == "/query":
             sql = str(payload.get("sql") or "")
-            limit = int(payload.get("limit") or 200)
+            try:
+                limit = int(payload.get("limit") or 200)
+            except (TypeError, ValueError, OverflowError):
+                raise ApiError(400, "limit must be a whole number") from None
             store = self._load()
             try:
                 result = json.loads(execute_tool(
@@ -226,7 +240,12 @@ class _Handler(BaseHTTPRequestHandler):
     timeout = 15
 
     def _read_body(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            raise ApiError(400, "the request length is not a number") from None
+        if length < 0:
+            raise ApiError(400, "the request length is not valid")
         if length > MAX_BODY:
             raise ApiError(413, "request too large")
         raw = self.rfile.read(length) if length else b""
@@ -234,7 +253,7 @@ class _Handler(BaseHTTPRequestHandler):
             return {}
         try:
             payload = json.loads(raw.decode("utf-8"))
-        except (ValueError, UnicodeDecodeError) as exc:
+        except (ValueError, UnicodeDecodeError, RecursionError) as exc:
             raise ApiError(400, "the body is not JSON") from exc
         if not isinstance(payload, dict):
             raise ApiError(400, "the body must be an object")

@@ -25,23 +25,30 @@ HORIZON_YEARS = 40
 # ------------------------------------------------------------------- the surplus
 
 
-def monthly_income(view: StoreView) -> float:
+def _live(item: Item, when: date | None) -> bool:
+    """Whether an item counts on ``when``; every item counts when no date is given."""
+    from finance_tool.engine.ledger import active_on
+
+    return when is None or active_on(item, when)
+
+
+def monthly_income(view: StoreView, when: date | None = None) -> float:
     return sum(rec.monthly_equiv(item) for item in view.items
-               if item.type == INCOME and _is_leaf(view, item))
+               if item.type == INCOME and _is_leaf(view, item) and _live(item, when))
 
 
-def monthly_expenses(view: StoreView) -> float:
+def monthly_expenses(view: StoreView, when: date | None = None) -> float:
     return sum(rec.monthly_equiv(item) for item in view.items
-               if item.type == EXPENSE and _is_leaf(view, item))
+               if item.type == EXPENSE and _is_leaf(view, item) and _live(item, when))
 
 
-def monthly_surplus(view: StoreView) -> float:
-    """The plan's steady-state monthly net.
+def monthly_surplus(view: StoreView, when: date | None = None) -> float:
+    """The plan's steady-state monthly net, from the items active on ``when``.
 
     One-offs contribute nothing here: a concert ticket is not a monthly cost, and
     averaging it in would understate what is genuinely available every month.
     """
-    return monthly_income(view) - monthly_expenses(view)
+    return monthly_income(view, when) - monthly_expenses(view, when)
 
 
 def savings_rate(view: StoreView, span: tuple[date, date]) -> float | None:
@@ -55,12 +62,12 @@ def _is_leaf(view: StoreView, item: Item) -> bool:
     return not any(other.parent_id == item.id for other in view.items)
 
 
-def linked_monthly(view: StoreView, goal: Goal) -> float:
-    """The monthly equivalent of the items a goal is linked to."""
+def linked_monthly(view: StoreView, goal: Goal, when: date | None = None) -> float:
+    """The monthly equivalent of the items a goal is linked to that are active on ``when``."""
     total = 0.0
     for item_id in goal.linked_def_ids:
         item = view.item(item_id)
-        if item is not None:
+        if item is not None and _live(item, when):
             total += rec.monthly_equiv(item)
     return total
 
@@ -68,7 +75,7 @@ def linked_monthly(view: StoreView, goal: Goal) -> float:
 # ------------------------------------------------------------------- contributions
 
 
-def contributions(view: StoreView) -> dict[str, float]:
+def contributions(view: StoreView, when: date | None = None) -> dict[str, float]:
     """Each goal's monthly contribution, with the unlinked ones sharing the surplus.
 
     The pool for unlinked goals is the whole monthly surplus, *not* the surplus minus the
@@ -84,12 +91,12 @@ def contributions(view: StoreView) -> dict[str, float]:
     unlinked: list[Goal] = []
     for goal in goals:
         if goal.linked_def_ids:
-            taken[goal.id] = linked_monthly(view, goal)
+            taken[goal.id] = linked_monthly(view, goal, when)
         else:
             unlinked.append(goal)
 
     if unlinked:
-        pool = max(0.0, monthly_surplus(view))
+        pool = max(0.0, monthly_surplus(view, when))
         needs = {goal.id: max(0.0, goal.target - goal.saved) for goal in unlinked}
         total_need = sum(needs.values())
         for goal in unlinked:
@@ -167,7 +174,7 @@ def goal_eta(
     target is reached has a rate that says "eleven more payments" and a schedule that
     says "never".
     """
-    rate = contributions(view).get(goal.id, 0.0) if monthly is None else float(monthly)
+    rate = contributions(view, today).get(goal.id, 0.0) if monthly is None else float(monthly)
     remaining = max(0.0, goal.target - goal.saved)
     linked = list(goal.linked_def_ids)
     make = lambda **kw: GoalProjection(  # noqa: E731 - one shape, one construction
@@ -203,7 +210,7 @@ def _months_needed(remaining: float, rate: float) -> int | None:
 
 def goal_projections(view: StoreView, today: date) -> list[GoalProjection]:
     """Every goal's projection, soonest completion first; unreachable ones last."""
-    rates = contributions(view)
+    rates = contributions(view, today)
     found = [goal_eta(view, goal, today, monthly=rates.get(goal.id, 0.0)) for goal in view.goals]
     found.sort(key=lambda p: (
         p.eta is None or not p.on_track,

@@ -164,6 +164,9 @@ function NewItemEditor({ close }: { close: () => void }) {
     if (!name) { setErr("Give the bill a name."); return; }
     const amount = Number(d.amount);
     if (!Number.isFinite(amount) || amount <= 0) { setErr("Enter an amount above zero."); return; }
+    if (d.start && d.end && d.end < d.start) { setErr("End date must be on or after the start date."); return; }
+    const due = String(d.due ?? "").trim();
+    if (due && !(/^\d+$/.test(due) && +due >= 1 && +due <= 31) && !/^\d{4}-\d{2}-\d{2}$/.test(due)) { setErr("Due day must be a day of the month from 1 to 31, or a date."); return; }
     setSaving(true); setErr(null);
     try {
       await api.post("/api/e/items", {

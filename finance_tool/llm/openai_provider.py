@@ -13,6 +13,7 @@ from finance_tool.llm.base import (
     ToolSpec,
     json_object,
     parse_classifications,
+    redact,
 )
 
 
@@ -22,7 +23,7 @@ class OpenAIProvider:
         import openai
 
         self._openai = openai
-        from finance_tool.llm.factory import safe_http_client
+        from finance_tool.llm.factory import safe_http_client, sdk_limits
 
         client_kwargs: dict = {}
         http_client = safe_http_client()
@@ -31,17 +32,25 @@ class OpenAIProvider:
             # 307/308 the API key and snapshot to a plaintext URL.
             client_kwargs["http_client"] = http_client
         self._client = openai.OpenAI(api_key=api_key or "not-needed",
-                                     base_url=base_url or None, **client_kwargs)
+                                     base_url=base_url or None,
+                                     **sdk_limits(), **client_kwargs)
+        # The placeholders stand in for "no key"; redacting them would mangle messages.
+        self._secret = "" if api_key in ("ollama", "not-needed") else api_key
         self._model = model
         self._base_url = base_url or ""
         self.name = label
 
     def _reach_error(self, exc: Exception) -> LLMError:
+        exc = redact(exc, self._secret)
         where = f" at {self._base_url}" if self._base_url else ""
         if self.name == "ollama":
             return LLMError(
                 f"Could not reach Ollama{where}: {exc}. Is Ollama running?")
         return LLMError(f"Could not reach {self.name}{where}: {exc}")
+
+    def _unreadable(self) -> LLMError:
+        return LLMError(f"{self.name} returned a response the app could not read; "
+                        "check the endpoint URL and model.")
 
     def _messages(self, system: str, messages: list[dict]) -> list[dict]:
         out: list[dict] = [{"role": "system", "content": system}]
@@ -83,7 +92,7 @@ class OpenAIProvider:
         try:
             response = self._client.chat.completions.create(**kwargs)
         except self._openai.APIStatusError as exc:
-            detail = str(getattr(exc, "message", "") or exc)
+            detail = redact(getattr(exc, "message", "") or exc, self._secret)
             if (self.name == "ollama" and exc.status_code == 400
                     and "tool" in detail.lower()):
                 raise LLMError(
@@ -93,21 +102,24 @@ class OpenAIProvider:
         except self._openai.APIConnectionError as exc:
             raise self._reach_error(exc) from exc
 
-        choice = response.choices[0]
-        message = choice.message
-        calls: list[ToolCall] = []
-        for index, call in enumerate(getattr(message, "tool_calls", None) or []):
-            try:
-                arguments = json.loads(call.function.arguments or "{}")
-            except json.JSONDecodeError:
-                arguments = {}
-            calls.append(ToolCall(id=call.id or f"call_{index}",
-                                  name=call.function.name, arguments=arguments))
-        thinking = (getattr(message, "reasoning_content", None)
-                    or getattr(message, "reasoning", "") or "")
-        return AssistantTurn(text=message.content or "", tool_calls=calls,
-                             stop_reason=choice.finish_reason or "end_turn",
-                             thinking=str(thinking))
+        try:
+            choice = response.choices[0]
+            message = choice.message
+            calls: list[ToolCall] = []
+            for index, call in enumerate(getattr(message, "tool_calls", None) or []):
+                try:
+                    arguments = json.loads(call.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    arguments = {}
+                calls.append(ToolCall(id=call.id or f"call_{index}",
+                                      name=call.function.name, arguments=arguments))
+            thinking = (getattr(message, "reasoning_content", None)
+                        or getattr(message, "reasoning", "") or "")
+            return AssistantTurn(text=message.content or "", tool_calls=calls,
+                                 stop_reason=choice.finish_reason or "end_turn",
+                                 thinking=str(thinking))
+        except (ValueError, AttributeError, IndexError, TypeError) as exc:
+            raise self._unreadable() from exc
 
     def classify(self, transactions: list[dict], categories: list[str]) -> list[Classification]:
         if not transactions:
@@ -139,11 +151,14 @@ class OpenAIProvider:
         try:
             response = self._client.chat.completions.create(**kwargs)
         except self._openai.APIStatusError as exc:
-            detail = str(getattr(exc, "message", "") or exc)
+            detail = redact(getattr(exc, "message", "") or exc, self._secret)
             raise LLMError(
                 f"{self.name} API error ({exc.status_code}): {detail}") from exc
         except self._openai.APIConnectionError as exc:
             raise self._reach_error(exc) from exc
 
-        text = response.choices[0].message.content or "{}"
+        try:
+            text = response.choices[0].message.content or "{}"
+        except (ValueError, AttributeError, IndexError, TypeError) as exc:
+            raise self._unreadable() from exc
         return parse_classifications(json_object(text))

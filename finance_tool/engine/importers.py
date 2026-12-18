@@ -16,8 +16,10 @@ This module, :mod:`finance_tool.engine.intake`, :mod:`finance_tool.engine.sync` 
 
 from __future__ import annotations
 
+import codecs
 import csv
 import hashlib
+import html
 import io
 import re
 from dataclasses import dataclass, field
@@ -204,6 +206,9 @@ DATE_FORMATS = (
 )
 
 _SPLIT_DATE = re.compile(r"^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2,4})$")
+# A trailing time or timezone ("2026-03-05 14:22:00", "...T10:00:00Z") is not part of the date.
+_TIME_TAIL = re.compile(r"[T\s]+\d{1,2}:\d{2}.*$")
+_MIN_YEAR = 1900
 
 
 def _expand_year(year: int) -> int:
@@ -222,7 +227,7 @@ def parse_date(text: str, *, day_first: bool = True) -> date | None:
     """
     if not text:
         return None
-    cleaned = str(text).strip().strip('"')
+    cleaned = _TIME_TAIL.sub("", str(text).strip().strip('"')).strip()
     if not cleaned:
         return None
 
@@ -232,16 +237,19 @@ def parse_date(text: str, *, day_first: bool = True) -> date | None:
         day, month = (first, second) if day_first else (second, first)
         if day > 31 or month > 12:
             day, month = month, day  # one of them is out of range; swap and re-check
+        # Only a two-digit year is expanded; "0001" is a bad year, not 2001.
+        year = _expand_year(year) if len(match.group(3)) == 2 else year
         try:
-            return date(_expand_year(year), month, day)
+            return date(year, month, day) if year >= _MIN_YEAR else None
         except ValueError:
             return None
 
     for pattern in DATE_FORMATS:
         try:
-            return datetime.strptime(cleaned, pattern).date()
+            parsed = datetime.strptime(cleaned, pattern).date()
         except ValueError:
             continue
+        return parsed if parsed.year >= _MIN_YEAR else None
     return None
 
 
@@ -252,7 +260,7 @@ def infer_date_order(samples: Sequence[str], *, default_day_first: bool = True) 
     decides, because inventing a rule per row is how a statement ends up half in April.
     """
     for text in samples:
-        match = _SPLIT_DATE.match(str(text or "").strip())
+        match = _SPLIT_DATE.match(_TIME_TAIL.sub("", str(text or "").strip()))
         if not match:
             continue
         first, second = int(match.group(1)), int(match.group(2))
@@ -280,6 +288,10 @@ def parse_amount(text: str) -> float | None:
     cleaned = str(text).strip().strip('"')
     if not cleaned:
         return None
+    # Unicode minus and dashes are signs, not currency symbols to strip.
+    cleaned = cleaned.replace("\u2212", "-").replace("\u2013", "-").replace("\u2012", "-")
+    if re.search(r"\d\s*[eE]\s*[+-]?\d", cleaned):
+        return None  # scientific notation is not a bank amount; stripping the "e" would misread it
 
     negative = False
     if cleaned.startswith("(") and cleaned.endswith(")"):
@@ -379,6 +391,8 @@ def _header_field(text: str) -> str | None:
     for field_name, words in HINTS.items():
         if key in words:
             return field_name
+    if key in _ID_HEADERS:
+        return None  # "Reference ID" is an identifier, not the description
     # A loose second pass: a header containing the word still identifies the field.
     for field_name, words in HINTS.items():
         if any(word in key for word in words if len(word) >= 4):
@@ -507,6 +521,7 @@ def detect_columns(rows: Sequence[Sequence[str]], headers: Sequence[str] = ()) -
                                     key=lambda c: -(scores[c]["text"] * scores[c]["length"]))
                   if c not in {date_index, amount_index, debit_index, credit_index,
                                balance_index, indicator_index}
+                  and not (c < len(headers) and _normalise_header(headers[c]) in _ID_HEADERS)
                   and scores[c]["text"] >= MATCH_THRESHOLD]
         if ranked:
             description_index = ranked[0]
@@ -683,6 +698,9 @@ def _best_data_start(rows: Sequence[Sequence[str]], start: int,
     return best
 
 
+_ID_HEADERS = {"fitid", "transactionid", "id", "referenceid"}
+
+
 def _parse_row(row: Sequence[str], columns: ColumnChoice, raw: dict[str, str]) -> RawTxn | str:
     """A row as a :class:`RawTxn`, or the reason it could not be read."""
     def cell(index: int | None) -> str:
@@ -695,9 +713,11 @@ def _parse_row(row: Sequence[str], columns: ColumnChoice, raw: dict[str, str]) -
         return f"no readable date in {cell(columns.date)!r}"
 
     if columns.debit is not None or columns.credit is not None:
-        debit = parse_amount(cell(columns.debit)) or 0.0
-        credit = parse_amount(cell(columns.credit)) or 0.0
-        amount = abs(credit) - abs(debit)
+        debit = parse_amount(cell(columns.debit))
+        credit = parse_amount(cell(columns.credit))
+        if debit is None and credit is None:
+            return f"no readable amount in {cell(columns.debit)!r} / {cell(columns.credit)!r}"
+        amount = abs(credit or 0.0) - abs(debit or 0.0)
     else:
         amount = parse_amount(cell(columns.amount))
         if amount is None:
@@ -710,12 +730,15 @@ def _parse_row(row: Sequence[str], columns: ColumnChoice, raw: dict[str, str]) -
     if not description:
         description = " ".join(
             value for key, value in raw.items()
-            if value and parse_date(value) is None and parse_amount(value) is None
+            if value and _normalise_header(key) not in _ID_HEADERS
+            and parse_date(value) is None and parse_amount(value) is None
         ).strip()
 
+    # Only a bank's own transaction id is unique; a row number or reference ("ID",
+    # "Reference ID") repeats across files and would drop real rows as duplicates.
     external = None
     for key, value in raw.items():
-        if value and _normalise_header(key) in {"fitid", "transactionid", "id", "referenceid"}:
+        if value and _normalise_header(key) in {"fitid", "transactionid"}:
             external = value
             break
 
@@ -740,16 +763,16 @@ def parse_ofx(text: str, *, source: str = "ofx") -> ParseResult:
     for name, value in _OFX_TAG.findall(text):
         tag = name.strip().upper()
         value = value.strip()
-        if tag == "STMTTRN":
-            current = {}
-            continue
-        if tag == "/STMTTRN":
+        if tag in {"STMTTRN", "/STMTTRN", "/BANKTRANLIST"}:
+            # A record left open (no closing tag) is kept, not dropped.
             if current is not None:
                 records.append(current)
-            current = None
+            current = {} if tag == "STMTTRN" else None
             continue
         if current is not None and value:
-            current.setdefault(tag, value)
+            current.setdefault(tag, html.unescape(value))
+    if current is not None:
+        records.append(current)
 
     if not records:
         return ParseResult(source=source, warnings=["no transactions found in the file"])
@@ -820,6 +843,11 @@ PDF_MAGIC = b"%PDF-"
 
 def decode(data: bytes) -> str:
     """Text from bytes, trying the encodings bank exports actually use."""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        try:
+            return data.decode("utf-16")
+        except UnicodeDecodeError:
+            pass
     for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
         try:
             return data.decode(encoding)

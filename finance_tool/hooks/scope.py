@@ -99,8 +99,9 @@ def config_span(ctx: HookContext, config: dict[str, Any] | None
         if start > end:
             start, end = end, start
         return start, end, f"{start:%d %b %Y} – {end:%d %b %Y}"
-    lens = per.normalise_lens(str(config.get("period") or "")) if config.get("period") \
-        else ctx.lens
+    if not config.get("period"):
+        return ctx.start, ctx.end, ctx.label
+    lens = per.normalise_lens(str(config["period"]))
     anchor = _iso(config.get("anchor")) or ctx.today
     span = per.range_for_lens(lens, anchor)
     return span[0], span[1], per.label_for(lens, span)

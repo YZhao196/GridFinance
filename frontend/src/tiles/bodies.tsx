@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type Row, type WidgetData } from "../api";
 import { Bars, Bullet, Diverging, Donut, Legend, LineChart, Spark, Stack, Timeline, SERIES, dataSig, useReveal } from "../components/charts";
 import { Banner, Button, Chip, DataGrid, Empty, Icon, IconButton, Markdown, Menu, ModeSeg, Proposals, Toggle, ask, type Col } from "../components/ui";
-import { EM, longDate, money, monthLabel, pct, shortDate, signClass, MINUS } from "../format";
+import { EM, count, longDate, money, monthLabel, pct, shortDate, signClass, MINUS } from "../format";
 import { bandsFor, hPx } from "../grid";
 import { countTo } from "../motion";
 import { askAssistant, boot, closePop, errorText, openAssistant, openPop, openRef, page, refresh, run, selections, setPeriod, setSelection, setTileConfig, sheetFilter, toast, lens, anchor } from "../state";
@@ -119,9 +119,9 @@ function HeroPL({ data: d, config, w, h, hook }: BodyProps) {
         <div class="col grow" style={{ gap: 10, paddingLeft: 20, borderLeft: "1px solid var(--border-tile)", minWidth: 0 }}>
           <span class="label">Actual by account</span>
           {shown.map((x) => (
-            <button class="col link-btn" style={{ gap: 2, color: "inherit", alignItems: "flex-start", textAlign: "left" }} key={x.id}
+            <button class="col link-btn" style={{ gap: 2, color: "inherit", alignItems: "flex-start", textAlign: "left", minWidth: 0, maxWidth: "100%", overflow: "hidden" }} key={x.id}
               title={`Show only ${x.name}`} onClick={() => setTileConfig(hook, { account: x.id })}>
-              <span class="cell-item ell">{x.name}</span><span class={`mono ${signClass(x.net)}`} style={{ fontSize: 13 }}>{money(x.net, { sign: true })}</span>
+              <span class="cell-item ell" style={{ maxWidth: "100%" }} title={x.name}>{x.name}</span><span class={`mono ${signClass(x.net)}`} style={{ fontSize: 13, maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis" }} title={money(x.net, { sign: true })}>{money(x.net, { sign: true })}</span>
             </button>
           ))}
           {accounts.length > shown.length && <span class="label">+{accounts.length - shown.length} more</span>}
@@ -220,7 +220,8 @@ function DueSoon({ data: d, w, h }: BodyProps) {
   const open = (e: MouseEvent) => openPop("list", { title: "Due soon and overdue", rows }, e.currentTarget as HTMLElement);
   const visible = rows.slice(0, Math.max(0, Math.floor((hPx(h) - 130) / 30)));
   return (
-    <div class="col" style={{ gap: 8, flex: 1, cursor: "pointer" }} onClick={open}>
+    <div class="col" style={{ gap: 8, flex: 1, cursor: "pointer" }} role="button" tabIndex={0} onClick={open}
+      onKeyDown={(e) => { if ((e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); open(e as any); } }}>
       <div class="row" style={{ flexWrap: "wrap", gap: 6 }}>
         <Chip kind="warn">{x.due_soon_count} due soon</Chip>
         {x.overdue_count > 0 && <Chip kind="neg">{x.overdue_count} overdue</Chip>}
@@ -984,10 +985,10 @@ function Records_({ data: d, hook, h }: BodyProps) {
   const rows = d.rows ?? [];
   const n = rowsFit(h, 34, 20);
   if (hook === "import_history") {
-    return <div class="col"><div class="row"><Fig v={d.value} cls="micro" /><Note d={d} /></div><DataGrid cols={[{ key: "label", label: "File" }, { key: "detail", label: "Result", width: "230px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No imports yet."} /></div>;
+    return <div class="col"><div class="row"><span class="fig micro">{count(d.value)}</span><Note d={d} /></div><DataGrid cols={[{ key: "label", label: "File" }, { key: "detail", label: "Result", width: "230px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No imports yet."} /></div>;
   }
   if (hook === "rules_overview") {
-    return <div class="col"><div class="row"><Fig v={d.value} cls="micro" /><span class="label">active</span></div><DataGrid cols={[{ key: "label", label: "Pattern" }, { key: "detail", label: "Rule", width: "240px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No rules yet."} /></div>;
+    return <div class="col"><div class="row"><span class="fig micro">{count(d.value)}</span><span class="label">active</span></div><DataGrid cols={[{ key: "label", label: "Pattern" }, { key: "detail", label: "Rule", width: "240px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No rules yet."} /></div>;
   }
   return <AuditBody rows={rows} n={n} note={d.note} />;
 }

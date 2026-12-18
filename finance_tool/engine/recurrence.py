@@ -187,6 +187,9 @@ def count_in(defn: Item, start: date, end: date, *, include_cancelled: bool = Fa
 def _due_date(defn: Item, occ: date, override: Any) -> date:
     """A real due date from the item's ``due`` spec, or the occurrence date itself.
 
+    A day-of-month due earlier than the occurrence's own day falls in the following month
+    (clamped to its length); on or after the occurrence day it stays in the same month.
+
     ``due`` is either a day-of-month ("1"), an ISO date, or nothing — the occurrence's
     own date is the fallback, so a bill without an explicit due date is due when it
     lands rather than not due at all.
@@ -197,8 +200,14 @@ def _due_date(defn: Item, occ: date, override: Any) -> date:
     if isinstance(spec, date):
         return spec
     text = str(spec).strip()
-    if text.isdigit():
-        return clamp_day(occ.year, occ.month, int(text))
+    if text.isdigit() and 1 <= int(text) <= 31:  # 0 or 32 is unreadable, like any other junk
+        day = int(text)
+        due = clamp_day(occ.year, occ.month, day)
+        if due >= occ:
+            return due
+        # A due day already past when the occurrence lands means next month's.
+        year, month = (occ.year + 1, 1) if occ.month == 12 else (occ.year, occ.month + 1)
+        return clamp_day(year, month, day)
     try:
         return date.fromisoformat(text)
     except ValueError:

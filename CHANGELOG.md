@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- **Bug-fix sweep.** A review of 76 reproduced defects. API request bodies and query
+  parameters are validated and return a 4xx with a one-sentence message instead of a 500;
+  statement importers handle trailing times and timezones, two-digit and invalid years,
+  Unicode minus signs and dashes, and no longer treat a repeated row or reference number as
+  a unique transaction id; recurrence, ledger, goal and transfer-detection edge cases are
+  corrected; credentials that cannot be decrypted are written back verbatim and an
+  unreadable secrets file is kept beside its replacement; layout sync, the desktop
+  launcher, the Sheets, Notes and Editor surfaces and the MCP and assistant bridge
+  endpoints each received targeted fixes, each with a regression test.
+- **`hash_pin` enforces the PIN rule.** The documented one-line PIN command now refuses
+  anything but 8–32 digits, the same rule the app's PIN setting applies.
+- **Documentation matches the build.** The README hot-reload steps (the launch token is
+  never printed and is stripped from the address bar, so it is read from `sessionStorage`), `GRIDFINANCE_DATA_DIR` (it names the folder that contains `data/`), the
+  *What the assistant may change* setting, the `/tiles/{hook}` response shape, and BACKEND's
+  `--demo` note (only the desktop launcher removes its temp directory on exit), `StoreDocument` (fifteen lists)
+  and the tile and hook counts (52 tiles, 53 hooks, with Period summary and Spending
+  calendar added to the index). FRONTEND now describes the shipped 248px/64px rail, drops
+  the unimplemented `Ctrl+\` shortcut, drag-to-reorder and `Backspace` row deletion.
+
+- **Verification round.** Fixes found by running the real code paths:
+  - *Frameless window resizing never worked.* The WebView2 child window owns the mouse over
+    the whole client area, so the system sizing loop ignored drags from the edge strips.
+    The page now drives edge resizing through `bounds()` / `resize_to()`, clamped to the
+    1024x640 minimum, the same way it drives the titlebar drag (which now also converts CSS
+    to physical pixels). The WebView2-missing dialog now names the download page.
+  - *AI client limits vanished with the newest SDKs.* `openai` 3.x and `anthropic` 2.x use
+    `httpx2`; with `import httpx` failing, the 60 s timeout, one retry and the
+    no-redirect client were silently dropped. Either library is now found, and a test
+    asserts the real client objects carry the timeout, retry count, base URL and
+    `follow_redirects=False` (it is skipped when the SDKs are not installed).
+  - *Spent and Gained ignored the canvas period.* A tile without its own period used today's
+    month instead of the canvas's, so paging a canvas back left them on the current month;
+    `/tiles/{hook}` with an `anchor` had the same fault.
+  - *A tile added from Add widget showed a spinner* until the next refresh; it now loads
+    straight away.
+  - *Viewing a fresh store writes nothing:* tests cover the dashboard tiles and the Notepad
+    (its blank first tab is only saved once edited), and the "View rules" popout shows the
+    active-rule count as a plain number, not money.
+
 - **Dashboard and chat fixes.** The Hero P&L now uses the reconciled actual net when no
   plan exists, and labels planned versus actual figures and the per-account breakdown.
   The AI chat tile wraps its controls cleanly, scrolls its suggestion chips, no longer

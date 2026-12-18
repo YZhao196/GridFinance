@@ -241,10 +241,18 @@ def clean_host(value: Any) -> str:
     """A peer address without a port, a scheme or a path, and nothing that can escape."""
     text = str(value or "").strip().strip("[]")
     try:
-        return str(ipaddress.ip_address(text))
+        address = ipaddress.ip_address(text)
     except ValueError:
-        pass
+        address = None
+    if address is not None:
+        # The layout key travels in cleartext HTTP, so only a tailnet or this machine may
+        # receive it.
+        if not is_bind_host(text):
+            raise LayoutSyncError("that is not a Tailscale address")
+        return str(address)
     if not text or len(text) > 253 or not _HOST_PATTERN.match(text) or ".." in text:
+        raise LayoutSyncError("that is not a Tailscale address")
+    if text.lower() != "localhost" and not text.lower().endswith(".ts.net"):
         raise LayoutSyncError("that is not a Tailscale address")
     return text
 

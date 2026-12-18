@@ -629,3 +629,19 @@ def test_run_from_source_the_two_roots_are_the_same(monkeypatch, tmp_path):
     finally:
         monkeypatch.undo()
         importlib.reload(paths)
+
+
+def test_a_store_from_a_newer_build_cannot_be_saved(tmp_path):
+    from finance_tool.store import db as dbm
+
+    seed_store_dir(tmp_path)
+    connection = dbm.connect(tmp_path / dbm.DB_NAME)
+    connection.execute(f"PRAGMA user_version = {dbm.SCHEMA_VERSION + 5}")
+    connection.commit()
+    connection.close()
+
+    store = Store.load(tmp_path)
+
+    assert store.read_only
+    with pytest.raises(StoreError, match="read-only"):
+        store.save()

@@ -12,7 +12,7 @@ from typing import Any, Callable
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from finance_tool.llm.base import LLMError
+from finance_tool.llm.base import LLMError, redact
 
 Opener = Callable[[str, dict[str, str]], bytes]
 
@@ -35,7 +35,9 @@ def _get(url: str, headers: dict[str, str], opener: Opener | None,
     except HTTPError as exc:
         detail = ""
         try:
-            detail = exc.read().decode("utf-8", "replace")[:200]
+            detail = redact(exc.read().decode("utf-8", "replace"),
+                            headers.get("Authorization", "").removeprefix("Bearer "),
+                            headers.get("x-api-key"))[:200]
         except OSError:
             pass
         raise LLMError(f"{url} returned HTTP {exc.code}"

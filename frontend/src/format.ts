@@ -12,8 +12,9 @@ export function money(v: number | null | undefined, opts: { sign?: boolean; comp
   if (v === null || v === undefined || Number.isNaN(v)) return EM;
   const abs = Math.abs(v);
   let body: string;
-  if (opts.compact && abs >= 1000) {
-    body = (abs / 1000).toLocaleString("en-AU", { maximumFractionDigits: abs >= 10000 ? 0 : 1 }) + "k";
+  const tier = opts.compact ? ([[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "k"]] as const).find(([n]) => abs >= n) : undefined;
+  if (tier) {
+    body = (abs / tier[0]).toLocaleString("en-AU", { maximumFractionDigits: abs / tier[0] >= 10 ? 0 : 1 }) + tier[1];
   } else {
     const d = opts.decimals ?? 2;
     body = abs.toLocaleString("en-AU", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -25,7 +26,7 @@ export function money(v: number | null | undefined, opts: { sign?: boolean; comp
 }
 
 export const pct = (v: number | null | undefined, d = 0) =>
-  v === null || v === undefined ? EM : `${(v * 100).toFixed(d)}%`;
+  v === null || v === undefined || Number.isNaN(v) ? EM : `${(v * 100).toFixed(d)}%`;
 
 export const signClass = (n: number | null | undefined) => (n && n > 0 ? "pos" : n && n < 0 ? "neg" : "");
 
@@ -73,5 +74,7 @@ export function matchIndexes(text: string, query: string): number[] | null {
   return out;
 }
 
+/** A plain whole number, never money: a count of rules or items is not a dollar figure. */
+export const count = (n: number | null | undefined) => String(Math.round(n ?? 0));
 export const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));

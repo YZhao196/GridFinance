@@ -18,7 +18,7 @@ from finance_tool.assistant.tools import SQL_TOOLS, execute_tool
 from finance_tool.engine import statements
 from finance_tool.llm import factory
 from finance_tool.llm.base import AssistantTurn, ToolCall
-from finance_tool.store.entities import Account, Settings, StoreDocument, Transaction
+from finance_tool.store.entities import Account, Item, Settings, StoreDocument, Transaction
 from finance_tool.store.secrets import Secrets
 from finance_tool.store.store import Store
 
@@ -371,12 +371,13 @@ def test_a_local_provider_keeps_the_sql_tools(tmp_path):
 
 @pytest.mark.parametrize("name,args", [
     ("add_expense", {"name": "Fake bill", "amount": 99.0}),
-    ("settle_bill", {"item_id": "anything", "date": "2026-11-01", "action": "paid"}),
+    ("settle_bill", {"item_id": "i_rent", "date": "2026-11-01", "action": "paid"}),
     ("create_custom_tile", {"title": "x", "sql": "SELECT 1 AS n"}),
     ("write_summaries", {}),
 ])
 def test_every_write_tool_waits_when_imported_text_is_present(tmp_path, name, args):
     store = _assistant_store(tmp_path, "imported")
+    store.doc.items.append(Item(id="i_rent", name="Rent", type="expense", amount=1.0))
     result = json.loads(execute_tool(store, name, args, today=TODAY, now=NOW))
     assert result.get("pending_approval") is True, (name, result)
     assert store.doc.proposals and store.doc.proposals[-1].tool == name

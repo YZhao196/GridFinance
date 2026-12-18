@@ -59,28 +59,28 @@ export function Rail() {
       <div class="rail-label">Canvases</div>
       <nav class="rail-nav" aria-label="Canvases">
         {canvases.value.map((c) => (
-          <button key={c.id} class="rail-item" title={c.name}
+          <button key={c.id} class="rail-item" title={c.name} aria-label={c.name}
             aria-current={page.value === "canvas" && c.id === activeId.value ? "page" : undefined}
             onClick={() => selectCanvas(c.id)}>
             <Icon name={iconForName(c.name)} size={16} /><span class="ell">{c.name}</span>
             <span class="count">{c.widgets.length}</span>
           </button>
         ))}
-        <button class="rail-item rail-add" title="Add canvas" onClick={createCanvas}>
+        <button class="rail-item rail-add" title="Add canvas" aria-label="Add canvas" onClick={createCanvas}>
           <Icon name="add" size={16} /><span>Add canvas</span>
         </button>
       </nav>
       <div class="rail-label">Workspace</div>
       <nav class="rail-nav" aria-label="Pages">
         {RAIL_PAGES.map(([id, label]) => (
-          <button key={id} class="rail-item" aria-current={page.value === id ? "page" : undefined} title={label} onClick={() => go(id as any)}>
+          <button key={id} class="rail-item" aria-current={page.value === id ? "page" : undefined} title={label} aria-label={label} onClick={() => go(id as any)}>
             <Icon name={PAGE_ICON[id]} size={16} /><span>{label}</span>
-            {id === "pending" && alerts.value.count > 0 && <span class="count">{alerts.value.count}</span>}
+            {id === "pending" && alerts.value.reviews > 0 && <span class="count">{alerts.value.reviews}</span>}
           </button>
         ))}
       </nav>
       <div class="rail-foot">
-        <button class="rail-item" aria-current={page.value === "settings" ? "page" : undefined} title="Settings" onClick={() => go("settings")}>
+        <button class="rail-item" aria-current={page.value === "settings" ? "page" : undefined} title="Settings" aria-label="Settings" onClick={() => go("settings")}>
           <Icon name="settings" size={16} /><span>Settings</span>
         </button>
       </div>
@@ -115,7 +115,8 @@ export function Topbar() {
         anchor = { x: sx, y: sy };
         busy = false;
       }
-      api.move_to(origin.x + ev.screenX - anchor.x, origin.y + ev.screenY - anchor.y);
+      const dpr = window.devicePixelRatio || 1; // position() is physical pixels, screenX is CSS pixels
+      api.move_to(Math.round(origin.x + (ev.screenX - anchor.x) * dpr), Math.round(origin.y + (ev.screenY - anchor.y) * dpr));
     };
     const stop = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", stop); };
     window.addEventListener("mousemove", move);
@@ -127,7 +128,7 @@ export function Topbar() {
       onDblClick={(e) => { if (!onChrome(e.target)) enlarge(); }}>
       <div class="crumbs">
         <span>GridFinance</span><i>/</i>
-        <b>{page.value === "canvas" ? c?.name ?? "Dashboard" : pageLabel(page.value)}</b>
+        <b title={page.value === "canvas" ? c?.name : undefined}>{page.value === "canvas" ? c?.name ?? "Dashboard" : pageLabel(page.value)}</b>
       </div>
       <div class="topbar-spacer" />
       <button class="search-trigger" aria-label="Search (Ctrl+F)" onClick={() => { popouts.value = []; paletteOpen.value = "search"; }}>
@@ -173,7 +174,7 @@ export function PageHead() {
   const crumb = isCanvas ? "Canvas" : `${PAGES.find(([id]) => id === page.value)?.[2] ?? "01"} / ${title}`;
   const meta = isCanvas
     ? `${period.value?.label ?? ""} · ${c?.widgets.length ?? 0} tile${(c?.widgets.length ?? 0) === 1 ? "" : "s"}`
-    : page.value === "sheets" ? "Every transaction, filterable and exportable" : page.value === "pending" ? "Questions the assistant could not answer alone" : "Accounts, assistant, data and appearance";
+    : page.value === "sheets" ? "Every transaction, filterable and exportable" : page.value === "pending" ? "Questions the assistant could not answer alone" : "Accounts, assistant, data and security";
   const commit = async () => {
     renaming.value = false;
     const name = draft.trim();
@@ -303,7 +304,12 @@ export function Palette() {
   const [hl, setHl] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   const close = () => (paletteOpen.value = false);
-  useEffect(() => { setQ(""); setHits([]); setHl(0); setTimeout(() => inputRef.current?.focus(), 0); }, [mode]);
+  const prior = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    setQ(""); setHits([]); setHl(0); setTimeout(() => inputRef.current?.focus(), 0);
+    if (mode) prior.current ??= document.activeElement as HTMLElement | null;
+    else if (prior.current) { if (prior.current.isConnected) prior.current.focus?.({ preventScroll: true }); prior.current = null; }
+  }, [mode]);
   useEffect(() => {
     if (mode !== "search" || q.trim().length < 2) { setHits([]); return; }
     const t = setTimeout(async () => { try { setHits((await api.get<{ rows: any[] }>(`/api/search?q=${encodeURIComponent(q)}`)).rows); setHl(0); } catch (e) { toast(errorText(e)); } }, 120);
@@ -320,9 +326,9 @@ export function Palette() {
   return (
     <>
       <div class="scrim" style={{ background: "transparent", zIndex: 84 }} onMouseDown={close} />
-      <div class="palette" role="dialog" aria-label={mode === "commands" ? "Command palette" : "Search"}>
+      <div class="palette" role="dialog" aria-modal="true" aria-label={mode === "commands" ? "Command palette" : "Search"}>
         <div class="field-row"><Icon name="search" size={16} />
-          <input ref={inputRef} autoFocus value={q} placeholder={mode === "commands" ? "Type a command" : "Search canvases, transactions and plan items"} aria-label="Palette" onInput={(e) => { setQ((e.target as HTMLInputElement).value); setHl(0); }}
+          <input ref={inputRef} autoFocus value={q} placeholder={mode === "commands" ? "Type a command" : "Search canvases, transactions and plan items"} aria-label="Palette" role="combobox" aria-expanded="true" aria-controls="palette-results" aria-activedescendant={rows[hl] ? `palette-opt-${hl}` : undefined} onInput={(e) => { setQ((e.target as HTMLInputElement).value); setHl(0); }}
             onKeyDown={(e) => {
               if (e.key === "ArrowDown") { e.preventDefault(); setHl(rows.length ? (hl + 1) % rows.length : 0); }
               if (e.key === "ArrowUp") { e.preventDefault(); setHl(rows.length ? (hl - 1 + rows.length) % rows.length : 0); }
@@ -332,9 +338,9 @@ export function Palette() {
             }} />
           <span class="kbd">{mode === "commands" ? "Ctrl+K" : "Ctrl+F"}</span>
         </div>
-        <div class="results" role="listbox">
-          {rows.length === 0 ? <div class="empty">{mode === "search" ? (q.trim().length < 2 ? (q ? "" : "Search canvases, transactions and plan items.") : `Nothing matches "${q}".`) : `No commands match "${q}".`}</div> : rows.map((r, i) => (
-            <button class={`res ${i === hl ? "hl" : ""}`} key={i} role="option" aria-selected={i === hl} onMouseEnter={() => setHl(i)} onClick={() => choose(i)}>
+        <div class="results" role="listbox" id="palette-results" aria-label="Results">
+          {rows.length === 0 ? <div class="empty">{mode === "search" ? (q.trim().length < 2 ? (q ? "Type at least 2 characters." : "Search canvases, transactions and plan items.") : `Nothing matches "${q}".`) : `No commands match "${q}".`}</div> : rows.map((r, i) => (
+            <button class={`res ${i === hl ? "hl" : ""}`} key={i} id={`palette-opt-${i}`} title={r.label} role="option" aria-selected={i === hl} onMouseEnter={() => setHl(i)} onClick={() => choose(i)}>
               <span class="grow ell">{[...r.label].map((ch, k) => (r.idx.includes(k) ? <mark key={k}>{ch}</mark> : ch))}</span><span class="grp">{r.group}</span>
             </button>
           ))}

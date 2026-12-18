@@ -26,6 +26,7 @@ from finance_tool.engine.sync import (
     Transport,
     UrllibTransport,
 )
+from finance_tool.llm.base import redact
 
 REDBARK_BASE = "https://api.redbark.com"
 
@@ -133,7 +134,7 @@ def _url(base: str, path: str, params: dict | None = None) -> str:
     return url
 
 
-def _check(response: Response, provider: str, context: str) -> None:
+def _check(response: Response, provider: str, context: str, key: str = "") -> None:
     status = response.status
     if 200 <= status < 300:
         return
@@ -149,7 +150,7 @@ def _check(response: Response, provider: str, context: str) -> None:
     if status >= 500:
         raise SyncError(f"{provider} is unwell (HTTP {status})",
                         status=status, kind="server")
-    detail = response.text[:300]
+    detail = redact(response.text, key)[:300]
     raise SyncError(f"{provider} {context}: HTTP {status}{f' — {detail}' if detail else ''}",
                     status=status)
 
@@ -221,7 +222,7 @@ class _Redbark:
             headers={"Authorization": f"Bearer {self.key}",
                      "Accept": "application/json",
                      "User-Agent": "gridfinance"})
-        _check(response, "Redbark", path)
+        _check(response, "Redbark", path, self.key)
         return _document(response.json(), "Redbark")
 
     def _paged(self, path: str, params: dict | None = None) -> list[dict]:
@@ -361,14 +362,17 @@ def fetch_redbark(
     errors: list[str] = []
     failed_ids: list[str] = []
     warnings: list[str] = []
+    failures: list[SyncError] = []
     skipped_pending = 0
     for account in accounts:
         try:
             rows, skipped, unreadable = client.transactions(
                 account, since, today, include_pending)
         except SyncError as exc:
-            errors.append(f"{account.name}: {exc}")
+            prefix = f"{account.name}: "
+            errors.append(str(exc) if str(exc).startswith(prefix) else prefix + str(exc))
             failed_ids.append(account.id)
+            failures.append(exc)
             results.append(replace(account, transactions=[]))
             continue
         results.append(replace(account, transactions=rows))
@@ -376,6 +380,13 @@ def fetch_redbark(
         if unreadable:
             warnings.append(
                 f"{unreadable} transaction(s) from {account.name} could not be read")
+            # Not fully read: the sync must neither prune its pending rows nor move on.
+            failed_ids.append(account.id)
+
+    if accounts and len(failures) == len(accounts) and all(f.needs_reconnect for f in failures):
+        # Every account was refused: that is a revoked key, so say so with the reconnect hint.
+        raise SyncError("; ".join(errors), status=failures[0].status,
+                        kind=failures[0].kind if failures[0].kind != "error" else "unauthorised")
 
     return FetchResult(accounts=results, warnings=warnings, errors=errors,
                        failed_ids=failed_ids, skipped_pending=skipped_pending,

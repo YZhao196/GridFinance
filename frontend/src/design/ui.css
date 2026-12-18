@@ -340,8 +340,10 @@ ul, ol { margin: 0; }
   font-size: var(--fs-xs);
   color: var(--muted);
   white-space: nowrap;
+  overflow: hidden;
 }
-.crumbs b { color: var(--fg); font-weight: var(--fw-medium); }
+.crumbs b { color: var(--fg); font-weight: var(--fw-medium); overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.topbar .icon-btn { flex: none; }
 .crumbs i { font-style: normal; color: var(--dim); }
 .topbar-spacer { flex: 1 1 auto; }
 .search-trigger {

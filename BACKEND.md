@@ -84,7 +84,7 @@ finance_tool/
     views.py       named views for the tiles that absorbed a merge
     templates.py   ratio, share_of, delta, cumulative, rolling_mean, scale, combine
     cache.py       memoisation keyed on store.version
-    library.py     the 51 hooks the catalogue and the bell call
+    library.py     the 53 hooks the catalogue and the bell call
   llm/              provider-neutral chat + classification; lazy SDK imports
   assistant/        chat loop, 27 tools, finance context
   query.py          read-only SQL over the store
@@ -178,7 +178,7 @@ via `X.from_dict(encode(x))` and serialisable via `x.to_dict()`.
 Item(id, parent_id=None, name="", type="expense", amount=0.0,
      start=None, end=None,                 # date | None; end=None means open-ended
      recurrence=None,                      # see §5.1
-     due=None,                             # "1" (day of month) | ISO date | None
+     due=None,                             # "1" (day of month) | ISO date | None; see below
      priority=0, tags=[], note="",
      category="",                          # the budget line this funds
      subscription=False,
@@ -187,6 +187,14 @@ Item(id, parent_id=None, name="", type="expense", amount=0.0,
      ideal=None, cancel_by=None, expanded=False,
      created_at=None, updated_at=None)
 ```
+
+`due` rule: an ISO date is used as written. A day-of-month is resolved against each
+occurrence: on or after the occurrence's own day it is that day of the same month, earlier
+means the **following** month (so a bill landing on the 20th with `due="5"` is due the 5th
+of next month). A day longer than the month clamps to its last day (`"31"` -> 28 Feb), and no
+`due` means due on the occurrence date. Due-soon, overdue, the bills calendar and
+notifications all read the one resolved `Occurrence.due`.
+
 
 Notes:
 - `parent_id` gives nesting: a category node holding items, an item holding line items.
@@ -260,9 +268,9 @@ Layout sync adds `layout_device_id, layout_device_name, layout_sync_enabled,
 layout_sync_port, layout_sync_host, layout_sync_last, layout_tombstones`. The tombstone map
 is canvas id → deletion stamp; it is what stops a peer restoring a deleted canvas.
 
-**`StoreDocument`** — `schema_version` plus fourteen lists: `items, accounts, transactions,
+**`StoreDocument`** — `schema_version` plus fifteen lists: `items, accounts, transactions,
 rules, goals, tracker, people, snapshots, reviews, imports, messages, notes, audit,
-custom_tiles`.
+custom_tiles, proposals`.
 
 **`PlacedWidget` / `Canvas`** — layout data: `widget, x, y, w, h, config` on the dot grid,
 plus `Canvas.updated_at`, the per-canvas stamp layout sync compares. Layout is *data*, and
@@ -338,10 +346,10 @@ database — not "wherever the app keeps its data". `store_path` and `backups_di
 **raise `StoreError`** rather than quietly writing somewhere.
 
 Only `Store.load(data_dir)` resolves a location, and the entry point passes it explicitly
-(`--demo` and the default `--shot` get a `tempfile.mkdtemp()` registered with `atexit`, so
-the dataset is fully usable, still disposable, and the directory is actually removed; the
-store is closed before the removal, because on Windows an open database handle stops a
-directory being deleted). The rule exists because the earlier default — falling back to the
+(`--demo` gets a `tempfile.mkdtemp(prefix="gridfinance-demo-")`, so the dataset is fully
+usable and never touches the real data. `scripts/desktop.py --demo` removes that
+directory when the window closes; `python -m finance_tool.webapp --demo` does not, so stale
+`gridfinance-demo-*` folders in the temp directory are safe to delete). The rule exists because the earlier default — falling back to the
 app's real `data/` directory — let a throwaway store write into the user's data. A silent
 write to the wrong place is exactly the failure this project keeps designing out, so it is
 now a loud one.
@@ -1253,7 +1261,7 @@ implementation.** `config.account` and `config.include_transfers` are in the key
 other config, and `scoped_context` runs inside `HookCache.call`; two accounts are two cache
 entries and can never be served each other's figures.
 
-### 6.4 The 51 hooks
+### 6.4 The 53 hooks
 
 `hooks/library.py` holds one function per catalogue entry, plus `alerts` for the
 notification bell, registered by id via `@hook("id")`. `get_hook(id)` and `hook_ids()` are

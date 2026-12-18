@@ -8,7 +8,9 @@ what came back rather than a reply with no evidence.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from datetime import date, datetime
+from typing import Any
 from urllib.parse import urlsplit
 
 from finance_tool.assistant.context import (
@@ -193,6 +195,7 @@ def send(
     now: datetime | None = None,
     save: bool = False,
     context: str = "",
+    on_store: Callable[[Callable[[], Any]], Any] | None = None,
 ) -> dict:
     """One user turn, including whatever tool rounds the model needs.
 
@@ -201,28 +204,36 @@ def send(
     if provider is None:
         raise LLMError("No AI provider is configured. Choose one in Settings.")
 
+    # ``on_store`` runs a step on the thread that owns the store, so the slow provider call
+    # below can happen elsewhere without holding it. Without one, steps run inline.
+    run = on_store or (lambda fn: fn())
     moment = now or datetime.now()
     revision_taken = False
-    messages = load_history(store)
-    if messages and messages[-1]["role"] == "user":
-        # The previous turn never got an answer; the provider requires alternation.
-        messages[-1] = {"role": "user",
-                        "content": f"{messages[-1]['content']}\n\n{user_text}"}
-    else:
-        messages.append(neutral_user(user_text))
-    _persist(store, "user", user_text, now=moment)
 
-    system = build_system(store, today=today, context=context)
+    def begin():
+        messages = load_history(store)
+        if messages and messages[-1]["role"] == "user":
+            # The previous turn never got an answer; the provider requires alternation.
+            messages[-1] = {"role": "user",
+                            "content": f"{messages[-1]['content']}\n\n{user_text}"}
+        else:
+            messages.append(neutral_user(user_text))
+        _persist(store, "user", user_text, now=moment)
+
+        system = build_system(store, today=today, context=context)
+        off = set(getattr(store.settings, "ai_tools_off", []) or [])
+        allowed = [spec for spec in TOOL_SPECS if spec.name not in off]
+        # "Can run SQL" is one session capability, not per tool: every tool that executes
+        # a query is withheld together, so a remote provider cannot reach the ledger
+        # through custom tiles after `query_sql` was denied.
+        can_query_sql = _provider_can_query_sql(store, provider)
+        if not can_query_sql:
+            allowed = [spec for spec in allowed if spec.name not in SQL_TOOLS]
+        return messages, system, allowed, can_query_sql
+
+    messages, system, allowed, can_query_sql = run(begin)
     reply_text = ""
     used: list[str] = []
-    off = set(getattr(store.settings, "ai_tools_off", []) or [])
-    allowed = [spec for spec in TOOL_SPECS if spec.name not in off]
-    # "Can run SQL" is one session capability, not per tool: every tool that executes a
-    # query is withheld together, so a remote provider cannot reach the ledger through
-    # custom tiles after `query_sql` was denied.
-    can_query_sql = _provider_can_query_sql(store, provider)
-    if not can_query_sql:
-        allowed = [spec for spec in allowed if spec.name not in SQL_TOOLS]
     allowed_names = {spec.name for spec in allowed}
 
     for round_index in range(MAX_TOOL_ROUNDS + 1):
@@ -235,63 +246,65 @@ def send(
         if turn.text:
             reply_text = turn.text
 
-        if not turn.tool_calls:
-            # An empty final answer still gets a visible row; otherwise the tile shows
-            # tool rounds and then silence.
-            _persist(store, "assistant", turn.text or "(the model returned no text)",
-                     thinking=turn.thinking,
-                     raw=turn.raw if isinstance(turn.raw, list) else None, now=moment)
-            break
-        if final:
-            # Do not record a tool call that will never receive its result.
-            _persist(store, "assistant", turn.text or "(the model returned no text)",
-                     thinking=turn.thinking,
-                     raw=turn.raw if isinstance(turn.raw, list) else None, now=moment)
-            break
+        def settle() -> bool:
+            nonlocal revision_taken
+            if not turn.tool_calls or final:
+                # An empty final answer still gets a visible row; otherwise the tile shows
+                # tool rounds and then silence. A tool call on the last round is not
+                # recorded: it will never receive its result.
+                _persist(store, "assistant", turn.text or "(the model returned no text)",
+                         thinking=turn.thinking,
+                         raw=turn.raw if isinstance(turn.raw, list) else None, now=moment)
+                return True
 
-        results = []
-        for call in turn.tool_calls:
-            used.append(call.name)
-            if call.name not in allowed_names:
-                # A model can emit a tool call that was never offered. Refuse it rather
-                # than letting a remote provider reach a tool the settings excluded.
-                result = json.dumps({"error": "That tool is not available in this session."})
-                results.append((call, result, True))
-                messages.append(neutral_tool_result(call, result, True))
-                continue
-            if (not revision_taken and call.name in WRITE_TOOLS
-                    and store.settings.ai_writes and store.data_dir is not None):
+            results = []
+            for call in turn.tool_calls:
+                used.append(call.name)
+                if call.name not in allowed_names:
+                    # A model can emit a tool call that was never offered. Refuse it
+                    # rather than letting a remote provider reach a tool the settings
+                    # excluded.
+                    result = json.dumps({"error": "That tool is not available in this session."})
+                    results.append((call, result, True))
+                    messages.append(neutral_tool_result(call, result, True))
+                    continue
+                if (not revision_taken and call.name in WRITE_TOOLS
+                        and store.settings.ai_writes and store.data_dir is not None):
+                    try:
+                        store.revision("before-ai")
+                        revision_taken = True
+                    except Exception:
+                        pass                 # a scratch or read-only store has no history
+                if (call.name == "query_sql" and not store.read_only
+                        and store.data_dir is not None):
+                    # SQL reads the database. The current round's transcript is not
+                    # written yet, so this save cannot leave a tool call without its result.
+                    store.save()
                 try:
-                    store.revision("before-ai")
-                    revision_taken = True
-                except Exception:
-                    pass                 # a scratch or read-only store has no history
-            if (call.name == "query_sql" and not store.read_only
-                    and store.data_dir is not None):
-                # SQL reads the database. The current round's transcript is not written
-                # yet, so this save cannot leave a tool call without its result.
-                store.save()
-            try:
-                result = execute_tool(store, call.name, call.arguments,
-                                      today=today, now=moment, actor="ai",
-                                      can_query_sql=can_query_sql)
-                is_error = False
-            except Exception as exc:  # a failed tool is reported to the model
-                result = json.dumps({"error": str(exc)})
-                is_error = True
-            results.append((call, result, is_error))
-            messages.append(neutral_tool_result(call, result, is_error))
+                    result = execute_tool(store, call.name, call.arguments,
+                                          today=today, now=moment, actor="ai",
+                                          can_query_sql=can_query_sql)
+                    is_error = False
+                except Exception as exc:  # a failed tool is reported to the model
+                    result = json.dumps({"error": str(exc)})
+                    is_error = True
+                results.append((call, result, is_error))
+                messages.append(neutral_tool_result(call, result, is_error))
 
-        _persist(store, "assistant", turn.text, thinking=turn.thinking,
-                 tool_calls=[{"id": call.id, "name": call.name,
-                              "arguments": call.arguments}
-                             for call in turn.tool_calls],
-                 raw=turn.raw if isinstance(turn.raw, list) else None, now=moment)
-        for call, result, is_error in results:
-            _persist(store, "tool", result, tool_calls=[
-                {"tool_call_id": call.id, "name": call.name, "is_error": is_error}
-            ], now=moment)
+            _persist(store, "assistant", turn.text, thinking=turn.thinking,
+                     tool_calls=[{"id": call.id, "name": call.name,
+                                  "arguments": call.arguments}
+                                 for call in turn.tool_calls],
+                     raw=turn.raw if isinstance(turn.raw, list) else None, now=moment)
+            for call, result, is_error in results:
+                _persist(store, "tool", result, tool_calls=[
+                    {"tool_call_id": call.id, "name": call.name, "is_error": is_error}
+                ], now=moment)
+            return False
+
+        if run(settle):
+            break
 
     if save:
-        store.save()
+        run(store.save)
     return {"reply": reply_text or "(the model returned no text)", "tools_used": used}
