@@ -96,6 +96,15 @@ def test_the_context_exposes_its_span_and_its_peers(ctx):
     assert ctx.peer("nobody") is None
 
 
+def test_a_tile_without_its_own_period_follows_the_canvas_period(ctx):
+    """Spent and Gained on a canvas moved back a month must show that month, not today's."""
+    sept = replace(ctx, start=date(2026, 9, 1), end=date(2026, 9, 30), label="September 2026")
+    for hook in (library.spent, library.gained):
+        assert hook(sept, {}).note == "September 2026"
+        assert hook(ctx, {}).note == "October 2026"
+        assert hook(sept, {"period": "month", "anchor": "2026-10-10"}).note == "October 2026"
+
+
 # ----------------------------------------------------------------------- templates
 
 

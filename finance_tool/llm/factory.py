@@ -6,6 +6,7 @@ for the life of the process. Building one per call is cheap next to the API call
 
 from __future__ import annotations
 
+import importlib
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -89,6 +90,16 @@ def redirect_problem(final_url: str, original_url: str | None = None) -> str:
     return ""
 
 
+def _httpx():
+    """The HTTP library the installed SDKs use: ``httpx``, or ``httpx2`` in their newest majors."""
+    for name in ("httpx", "httpx2"):
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            continue
+    return None
+
+
 def safe_http_client():
     """An httpx client that refuses to follow redirects, for the AI SDKs.
 
@@ -96,9 +107,8 @@ def safe_http_client():
     Passing this to the SDKs makes a 3xx an error instead of a silent hop that could
     downgrade an HTTPS endpoint to HTTP.
     """
-    try:
-        import httpx
-    except ImportError:
+    httpx = _httpx()
+    if httpx is None:
         return None
     try:
         return httpx.Client(follow_redirects=False)
@@ -109,11 +119,8 @@ def safe_http_client():
 def sdk_limits() -> dict[str, Any]:
     """Client limits for the AI SDKs: a stalled provider must not hold the app for the
     SDK default of ten minutes and two retries."""
-    try:
-        import httpx
-        return {"timeout": httpx.Timeout(60, connect=5), "max_retries": 1}
-    except ImportError:
-        return {}
+    httpx = _httpx()
+    return {"timeout": httpx.Timeout(60, connect=5), "max_retries": 1} if httpx else {}
 
 
 def _normalise_base_url(provider: str, url: str | None) -> str:

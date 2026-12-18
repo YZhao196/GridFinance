@@ -10,9 +10,10 @@ Nothing here saves. The caller decides when the store becomes durable.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from finance_tool.engine import categories as cats
 from finance_tool.engine import categorise as cat
@@ -115,83 +116,107 @@ def classify_pending(
     limit: int = 200,
     import_id: str | None = None,
     now: datetime | None = None,
+    on_store: Callable[[Callable[[], Any]], Any] | None = None,
 ) -> ClassifyStats:
-    """Run rules → memory → the classifier over the rows that still need an answer."""
-    stats = ClassifyStats()
-    options = category_options(store.view())
-    candidates = pending(store.view(), import_id=import_id, limit=limit)
+    """Run rules → memory → the classifier over the rows that still need an answer.
 
-    remaining: list[Transaction] = []
-    for txn in candidates:
-        decision = cat.categorise(txn.description, store.doc.rules,
-                                  merchant=txn.merchant, amount=txn.amount,
-                                  count_hit=True)
-        if decision.tags:
-            # Tags from category-less rules apply even when a category is still unknown.
-            txn.tags = list(decision.tags)
-        if decision.categorised:
-            _apply(store, txn, decision.category, "rule", 1.0,
-                   rule_id=decision.rule_id, tags=decision.tags, now=now)
-            stats.rules += 1
-            continue
-        memory = cat.memory_category(store.view(), txn.description, txn.merchant,
-                                     exclude_id=txn.id)
-        if memory is not None:
-            _apply(store, txn, memory.category, "memory", memory.confidence, now=now)
-            stats.memory += 1
-            continue
-        remaining.append(txn)
+    ``on_store`` runs a step on the thread that owns the store, so the classifier's network
+    call can happen elsewhere without holding it; without one every step runs inline. Rows
+    changed meanwhile (answered, dismissed, deleted) are left as the user left them.
+    """
+    run = on_store or (lambda fn: fn())
+    stats = ClassifyStats()
+
+    def prepare():
+        options = category_options(store.view())
+        candidates = pending(store.view(), import_id=import_id, limit=limit)
+        remaining: list[Transaction] = []
+        for txn in candidates:
+            decision = cat.categorise(txn.description, store.doc.rules,
+                                      merchant=txn.merchant, amount=txn.amount,
+                                      count_hit=True)
+            if decision.tags:
+                # Tags from category-less rules apply even when a category is still unknown.
+                txn.tags = list(decision.tags)
+            if decision.categorised:
+                _apply(store, txn, decision.category, "rule", 1.0,
+                       rule_id=decision.rule_id, tags=decision.tags, now=now)
+                stats.rules += 1
+                continue
+            memory = cat.memory_category(store.view(), txn.description, txn.merchant,
+                                         exclude_id=txn.id)
+            if memory is not None:
+                _apply(store, txn, memory.category, "memory", memory.confidence, now=now)
+                stats.memory += 1
+                continue
+            remaining.append(txn)
+        chunks = [(remaining[start:start + CHUNK_SIZE], [{
+            "date": txn.date.isoformat() if txn.date else None,
+            "description": txn.description,
+            "merchant": txn.merchant,
+            "amount": txn.amount,
+        } for txn in remaining[start:start + CHUNK_SIZE]])
+            for start in range(0, len(remaining), CHUNK_SIZE)]
+        return options, remaining, chunks
+
+    options, remaining, chunks = run(prepare)
+
+    def still_open(chunk: list[Transaction]) -> list[Transaction]:
+        open_ids = {txn.id for txn in pending(store.view(), limit=0)}
+        return [txn for txn in chunk if txn.id in open_ids]
+
+    def queue_chunk(chunk: list[Transaction], reason: str) -> None:
+        for txn in still_open(chunk):
+            _queue(store, txn, reason=reason, options=options[:QUEUE_OPTIONS], now=now)
+            stats.queued += 1
+
+    def apply_chunk(chunk: list[Transaction], results) -> None:
+        by_index = {item.index: item for item in results}
+        open_ids = {txn.id for txn in still_open(chunk)}
+        for index, txn in enumerate(chunk):
+            if txn.id not in open_ids:
+                continue
+            item = by_index.get(index)
+            if item is None or item.category not in options:
+                _queue(store, txn, reason="unknown",
+                       options=options[:QUEUE_OPTIONS], now=now)
+                stats.queued += 1
+                continue
+            if item.confidence >= store.settings.review_threshold:
+                _apply(store, txn, item.category, "llm", item.confidence, now=now)
+                stats.ai += 1
+                continue
+            # Keep the guess visible, but ask: a wrong low-confidence category is
+            # worse than an honest question.
+            txn.category = item.category
+            txn.category_source = "llm"
+            txn.category_confidence = item.confidence
+            txn.rule_id = None
+            alternatives = [item.category] + [name for name in options
+                                              if name != item.category]
+            _queue(store, txn, reason="low_confidence",
+                   options=alternatives[:QUEUE_OPTIONS],
+                   suggested=item.category, confidence=item.confidence, now=now)
+            stats.queued += 1
 
     if classifier is None:
-        for txn in remaining:
-            _queue(store, txn, reason="no_ai", options=options[:QUEUE_OPTIONS], now=now)
-            stats.queued += 1
+        run(lambda: queue_chunk(remaining, "no_ai"))
     else:
-        for start in range(0, len(remaining), CHUNK_SIZE):
-            chunk = remaining[start:start + CHUNK_SIZE]
-            payload = [{
-                "date": txn.date.isoformat() if txn.date else None,
-                "description": txn.description,
-                "merchant": txn.merchant,
-                "amount": txn.amount,
-            } for txn in chunk]
+        for chunk, payload in chunks:
             try:
                 results = classifier.classify(payload, options)
             except Exception as exc:  # a provider failure must not lose the chunk
                 stats.error = str(exc)
-                for txn in chunk:
-                    _queue(store, txn, reason="ai_error",
-                           options=options[:QUEUE_OPTIONS], now=now)
-                    stats.queued += 1
+                run(lambda chunk=chunk: queue_chunk(chunk, "ai_error"))
                 continue
+            run(lambda chunk=chunk, results=results: apply_chunk(chunk, results))
 
-            by_index = {item.index: item for item in results}
-            for index, txn in enumerate(chunk):
-                item = by_index.get(index)
-                if item is None or item.category not in options:
-                    _queue(store, txn, reason="unknown",
-                           options=options[:QUEUE_OPTIONS], now=now)
-                    stats.queued += 1
-                    continue
-                if item.confidence >= store.settings.review_threshold:
-                    _apply(store, txn, item.category, "llm", item.confidence, now=now)
-                    stats.ai += 1
-                    continue
-                # Keep the guess visible, but ask: a wrong low-confidence category is
-                # worse than an honest question.
-                txn.category = item.category
-                txn.category_source = "llm"
-                txn.category_confidence = item.confidence
-                txn.rule_id = None
-                alternatives = [item.category] + [name for name in options
-                                                  if name != item.category]
-                _queue(store, txn, reason="low_confidence",
-                       options=alternatives[:QUEUE_OPTIONS],
-                       suggested=item.category, confidence=item.confidence, now=now)
-                stats.queued += 1
+    def tally() -> None:
+        view = store.view()
+        stats.remaining = sum(
+            1 for txn in view.transactions
+            if not txn.category and not txn.needs_review and not _dismissed(view, txn))
 
-    view = store.view()
-    stats.remaining = sum(
-        1 for txn in view.transactions
-        if not txn.category and not txn.needs_review and not _dismissed(view, txn))
+    run(tally)
     return stats
+

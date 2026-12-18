@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from typing import Any
 
@@ -120,6 +121,13 @@ class AnthropicProvider:
             budget = min(budgets[self._effort], max(1024, max_tokens - 1024))
             kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
             kwargs["max_tokens"] = max(max_tokens, budget + 1024)
+
+        params = inspect.signature(self._client.messages.create).parameters
+        if "thinking" in kwargs and "thinking" not in params and not any(
+                p.kind is p.VAR_KEYWORD for p in params.values()):
+            # An old SDK would raise TypeError on the keyword: it simply cannot think.
+            kwargs.pop("thinking")
+            kwargs["max_tokens"] = max_tokens
 
         try:
             response = self._client.messages.create(**kwargs)

@@ -16,12 +16,13 @@ For development only, `python -m finance_tool.webapp` serves the same app at a l
 and opens your browser. The frontend is Preact + TypeScript in `frontend/`;
 `cd frontend && npm install && npm run build` writes it into `finance_tool/static/`.
 
-For hot reload, run the backend and Vite separately. The backend never prints the
-launch token (it only goes to the browser it opens), so start it without `--no-browser`,
-copy the `#token=…` fragment from the address bar of the tab it opens, and put it on the
-Vite URL, e.g. `http://localhost:5173/#token=<same token>`. With `--no-browser` there is
-no way to read the token. The token is kept in that tab only. A window opened without it
-is refused with “not authorised”.
+For hot reload, run the backend (port 8000, the default Vite proxies to) and Vite
+(`cd frontend && npm run dev`) separately. The backend never prints the launch token, and
+the app removes `#token=…` from the address bar as soon as it has read it, so start the
+backend without `--no-browser`, open DevTools on the tab it opens, run
+`sessionStorage.getItem("gridfinance.token")`, and put the result on the Vite URL, e.g.
+`http://localhost:5173/#token=<that value>`. The token is kept in that tab only. A window
+opened without it is refused with “not authorised”.
 
 - `CHANGELOG.md` — the release history.
 - `BACKEND.md` — the contract: store, engine, hooks, the AI features and the integration

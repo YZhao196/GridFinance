@@ -82,7 +82,9 @@ export function SheetsPage() {
   const undo = useRef<Change[][]>([]);
   const redo = useRef<Change[][]>([]);
   const apply = async (changes: Change[], dir: "from" | "to") => {
-    for (const c of changes) await api.put(`/api/e/transactions/${c.id}`, { category: c[dir] });
+    // One row is a plain edit; several are one batch (one snapshot, all or nothing).
+    if (changes.length === 1) await api.put(`/api/e/transactions/${changes[0].id}`, { category: changes[0][dir] });
+    else await api.post("/api/transactions/category", { changes: changes.map((c) => ({ id: c.id, category: c[dir] })) });
     await refresh();
   };
   const commit = async (changes: Change[], message = "Saved") => {
@@ -111,7 +113,7 @@ export function SheetsPage() {
     const ids = [...picked];
     if (!ids.length) return;
     ask(`Delete ${ids.length} transaction${ids.length === 1 ? "" : "s"}?`, rows.filter((r) => picked.has(r.id)).slice(0, 3).map((r) => r.description).join(", ") + (ids.length > 3 ? ` and ${ids.length - 3} more` : "") + ". This cannot be undone, but the store keeps a revision first.", "Delete", async () => {
-      try { for (const id of ids) await api.del(`/api/e/transactions/${id}`); setPicked(new Set()); await refresh(); toast(`${ids.length} deleted`); } catch (e) { toast(errorText(e)); }
+      try { await api.post("/api/transactions/delete", { ids }); setPicked(new Set()); await refresh(); toast(`${ids.length} deleted`); } catch (e) { toast(errorText(e)); }
     }, true);
   };
   useEffect(() => {

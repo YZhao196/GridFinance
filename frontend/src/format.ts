@@ -73,5 +73,7 @@ export function matchIndexes(text: string, query: string): number[] | null {
   return out;
 }
 
+/** A plain whole number, never money: a count of rules or items is not a dollar figure. */
+export const count = (n: number | null | undefined) => String(Math.round(n ?? 0));
 export const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));

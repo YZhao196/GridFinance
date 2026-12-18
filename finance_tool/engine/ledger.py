@@ -480,7 +480,7 @@ def bills_due_in_range(
     """Expense occurrences whose *due date* falls in a window, in total order.
 
     A due date is not the occurrence date: a one-off can fall due weeks later, and a
-    day-of-month due can land before the occurrence. So the occurrences are fetched over a
+    day-of-month due can land in the next month. So the occurrences are fetched over a
     wider window and the window is applied to ``occ.due``.
     """
     found: list[rec.Occurrence] = []

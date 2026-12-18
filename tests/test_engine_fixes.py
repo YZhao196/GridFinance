@@ -97,12 +97,12 @@ def test_week_lens_month_bars_and_averages_cover_the_whole_month():
 
 def test_due_soon_overdue_and_calendar_use_the_due_date():
     a = Item(id="a", name="A", type=EXPENSE, amount=100, start=date(2026, 10, 11), due="2026-11-20")
-    b = Item(id="b", name="B", type=EXPENSE, amount=50, start=date(2026, 11, 25), due="1",
+    b = Item(id="b", name="B", type=EXPENSE, amount=50, start=date(2026, 10, 25), due="1",
              recurrence={"rrule": "FREQ=MONTHLY;BYMONTHDAY=25"})
     view, today = _store(items=[a, b]).view(), date(2026, 11, 15)
-    # A is due 20 Nov (5 days away). B's 25 Nov occurrence resolves to due 1 Nov: overdue.
+    # A is due 20 Nov (5 days away). B's 25 Oct occurrence resolves to due 1 Nov: overdue (a due day before the occurrence day is next month's).
     assert [o.item_id for o in led.due_soon_bills(view, today)] == ["a"]
-    assert [(o.item_id, o.date) for o in led.overdue_bills(view, today)] == [("b", date(2026, 11, 25))]
+    assert [(o.item_id, o.date) for o in led.overdue_bills(view, today)] == [("b", date(2026, 10, 25))]
     # November's calendar holds exactly the bills falling due in November.
     due = led.bills_due_in_range(view, date(2026, 11, 1), date(2026, 11, 30), include_paid=True)
     assert [(o.item_id, o.due) for o in due] == [("b", date(2026, 11, 1)), ("a", date(2026, 11, 20))]
@@ -228,3 +228,16 @@ def test_the_named_uncategorised_category_matches_the_unset_ones(server):
     assert unset["total"] == 2 and named["total"] == 2
     ok(server, "PUT", "/api/e/transactions/t_4", {"category": "Uncategorised"})
     assert ok(server, "GET", "/api/e/transactions/t_4")["category"] in (None, "")
+
+
+def test_an_out_of_range_due_day_is_unreadable_not_clamped():
+    from finance_tool.engine import recurrence as rec
+
+    occ = date(2026, 3, 5)
+    for junk in ("0", "32", "99"):
+        item = monthly("x", EXPENSE, 10, date(2026, 1, 1))
+        item.due = junk
+        assert rec._due_date(item, occ, None) == occ  # falls back to the occurrence itself
+    item = monthly("y", EXPENSE, 10, date(2026, 1, 1))
+    item.due = "31"
+    assert rec._due_date(item, occ, None) == date(2026, 3, 31)

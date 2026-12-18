@@ -1,4 +1,4 @@
-"""The desktop window bridge: edges map to Win32 hit tests, and it degrades quietly."""
+"""The desktop window bridge degrades quietly when there is no native window."""
 
 import importlib.util
 import sys
@@ -14,14 +14,6 @@ def _module():
     return module
 
 
-def test_edges_map_to_the_win32_hit_test_codes():
-    mod = _module()
-
-    assert mod._HT == {"left": 10, "right": 11, "top": 12, "topleft": 13,
-                       "topright": 14, "bottom": 15, "bottomleft": 16,
-                       "bottomright": 17}
-
-
 def test_the_api_reports_itself_when_there_is_no_native_window():
     api = _module()._DesktopApi()
 
@@ -33,8 +25,8 @@ def test_window_calls_without_a_native_window_are_no_ops():
     api = mod._DesktopApi()
 
     api.move_to(10, 20)
-    api.begin_resize("left")
-    api.begin_resize("not an edge")
+    api.resize_to(0, 0, 800, 600)
+    assert api.bounds()["w"] == 0
     api.minimize()
     api.close()
 
@@ -55,7 +47,8 @@ def test_the_startup_hint_names_the_platforms_runtime(monkeypatch):
     monkeypatch.setattr(mod.sys, "platform", "darwin")
     assert "WebKit" in mod._runtime_hint()
     monkeypatch.setattr(mod.sys, "platform", "win32")
-    assert "WebView2" in mod._runtime_hint()
+    hint = mod._runtime_hint()
+    assert "WebView2" in hint and "https://developer.microsoft.com/microsoft-edge/webview2/" in hint
 
 
 def test_startup_failures_name_the_cause_and_demo_logs_nothing_in_the_real_folder(
@@ -114,3 +107,24 @@ def test_a_broken_install_shows_the_dialog_not_a_traceback(monkeypatch):
     with pytest.raises(SystemExit):
         mod.main()
     assert "could not start" in shown[0] and "finance_tool" in shown[0]
+
+
+def test_a_terminal_launch_prints_the_error_instead_of_blocking_on_a_dialog(monkeypatch, capsys):
+    mod = _module()
+
+    class Tty:
+        def isatty(self):
+            return True
+
+        def write(self, text):
+            sys.__stderr__.write(text)
+
+        def flush(self):
+            pass
+
+    printed = []
+    monkeypatch.setattr(mod, "print", lambda text, file=None: printed.append(text), raising=False)
+    monkeypatch.setattr(mod.sys, "stderr", Tty())
+    monkeypatch.setattr(mod.ctypes, "windll", None, raising=False)  # a dialog call would crash
+    mod._message("GridFinance could not start.")
+    assert printed == ["GridFinance could not start."]

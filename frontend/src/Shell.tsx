@@ -115,7 +115,8 @@ export function Topbar() {
         anchor = { x: sx, y: sy };
         busy = false;
       }
-      api.move_to(origin.x + ev.screenX - anchor.x, origin.y + ev.screenY - anchor.y);
+      const dpr = window.devicePixelRatio || 1; // position() is physical pixels, screenX is CSS pixels
+      api.move_to(Math.round(origin.x + (ev.screenX - anchor.x) * dpr), Math.round(origin.y + (ev.screenY - anchor.y) * dpr));
     };
     const stop = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", stop); };
     window.addEventListener("mousemove", move);

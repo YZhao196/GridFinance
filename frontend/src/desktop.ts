@@ -8,7 +8,8 @@ export interface DesktopApi {
   close(): Promise<void>;
   position(): Promise<{ x: number; y: number }>;
   move_to(x: number, y: number): Promise<void>;
-  begin_resize(edge: string): Promise<void>;
+  bounds(): Promise<{ x: number; y: number; w: number; h: number; min_w: number; min_h: number }>;
+  resize_to(x: number, y: number, w: number, h: number): Promise<void>;
   open_url(url: string): Promise<boolean>;
 }
 
@@ -35,9 +36,17 @@ export function initDesktop(): () => void {
     const api = (window as unknown as { pywebview?: { api?: DesktopApi } }).pywebview?.api;
     if (!api) return false;
     desktop.value = api;
-    api.state()
-      .then((s) => { maximized.value = s.maximized; resizable.value = s.resizable; })
+    // The native window may not be hooked yet on the first call (resizable false): ask again
+    // for a few seconds rather than leave the edges dead for the whole session.
+    let tries = 0;
+    const ask = () => api.state()
+      .then((s) => {
+        maximized.value = s.maximized;
+        resizable.value = s.resizable;
+        if (!s.resizable && !stopped && ++tries < 40) window.setTimeout(ask, 250);
+      })
       .catch(() => {});
+    ask();
     window.addEventListener("resize", sync);
     return true;
   };

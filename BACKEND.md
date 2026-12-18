@@ -178,7 +178,7 @@ via `X.from_dict(encode(x))` and serialisable via `x.to_dict()`.
 Item(id, parent_id=None, name="", type="expense", amount=0.0,
      start=None, end=None,                 # date | None; end=None means open-ended
      recurrence=None,                      # see §5.1
-     due=None,                             # "1" (day of month) | ISO date | None
+     due=None,                             # "1" (day of month) | ISO date | None; see below
      priority=0, tags=[], note="",
      category="",                          # the budget line this funds
      subscription=False,
@@ -187,6 +187,14 @@ Item(id, parent_id=None, name="", type="expense", amount=0.0,
      ideal=None, cancel_by=None, expanded=False,
      created_at=None, updated_at=None)
 ```
+
+`due` rule: an ISO date is used as written. A day-of-month is resolved against each
+occurrence: on or after the occurrence's own day it is that day of the same month, earlier
+means the **following** month (so a bill landing on the 20th with `due="5"` is due the 5th
+of next month). A day longer than the month clamps to its last day (`"31"` -> 28 Feb), and no
+`due` means due on the occurrence date. Due-soon, overdue, the bills calendar and
+notifications all read the one resolved `Occurrence.due`.
+
 
 Notes:
 - `parent_id` gives nesting: a category node holding items, an item holding line items.
@@ -339,8 +347,9 @@ database — not "wherever the app keeps its data". `store_path` and `backups_di
 
 Only `Store.load(data_dir)` resolves a location, and the entry point passes it explicitly
 (`--demo` gets a `tempfile.mkdtemp(prefix="gridfinance-demo-")`, so the dataset is fully
-usable and never touches the real data. Nothing removes that directory when the program
-exits, so stale `gridfinance-demo-*` folders in the temp directory are safe to delete). The rule exists because the earlier default — falling back to the
+usable and never touches the real data. `scripts/desktop.py --demo` removes that
+directory when the window closes; `python -m finance_tool.webapp --demo` does not, so stale
+`gridfinance-demo-*` folders in the temp directory are safe to delete). The rule exists because the earlier default — falling back to the
 app's real `data/` directory — let a throwaway store write into the user's data. A silent
 write to the wrong place is exactly the failure this project keeps designing out, so it is
 now a loud one.

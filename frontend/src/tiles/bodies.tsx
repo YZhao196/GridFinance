@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type Row, type WidgetData } from "../api";
 import { Bars, Bullet, Diverging, Donut, Legend, LineChart, Spark, Stack, Timeline, SERIES, dataSig, useReveal } from "../components/charts";
 import { Banner, Button, Chip, DataGrid, Empty, Icon, IconButton, Markdown, Menu, ModeSeg, Proposals, Toggle, ask, type Col } from "../components/ui";
-import { EM, longDate, money, monthLabel, pct, shortDate, signClass, MINUS } from "../format";
+import { EM, count, longDate, money, monthLabel, pct, shortDate, signClass, MINUS } from "../format";
 import { bandsFor, hPx } from "../grid";
 import { countTo } from "../motion";
 import { askAssistant, boot, closePop, errorText, openAssistant, openPop, openRef, page, refresh, run, selections, setPeriod, setSelection, setTileConfig, sheetFilter, toast, lens, anchor } from "../state";
@@ -987,7 +987,7 @@ function Records_({ data: d, hook, h }: BodyProps) {
     return <div class="col"><div class="row"><Fig v={d.value} cls="micro" /><Note d={d} /></div><DataGrid cols={[{ key: "label", label: "File" }, { key: "detail", label: "Result", width: "230px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No imports yet."} /></div>;
   }
   if (hook === "rules_overview") {
-    return <div class="col"><div class="row"><span class="fig micro">{d.value ?? 0}</span><span class="label">active</span></div><DataGrid cols={[{ key: "label", label: "Pattern" }, { key: "detail", label: "Rule", width: "240px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No rules yet."} /></div>;
+    return <div class="col"><div class="row"><span class="fig micro">{count(d.value)}</span><span class="label">active</span></div><DataGrid cols={[{ key: "label", label: "Pattern" }, { key: "detail", label: "Rule", width: "240px", render: (r) => <span class="sec ell">{r.detail}</span> }]} rows={rows.slice(0, n)} onRow={(r) => openRef(r.reference)} more={rows.length - n} empty={d.note ?? "No rules yet."} /></div>;
   }
   return <AuditBody rows={rows} n={n} note={d.note} />;
 }

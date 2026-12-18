@@ -298,7 +298,34 @@ def _override_value(name: str, value: Any) -> Any:
     return value
 
 
-UNDO_SECONDS = 600       # how long an approved AI change can still be undone
+UNDO_SECONDS = 86400     # how long an approved AI change can still be undone
+UNDO_KEEP = 20           # how many undo records are kept
+UNDO_META = "ai_undo"    # the meta-table key the undo records are saved under
+_UNDO_COLLECTIONS = ("items", "accounts", "transactions", "rules", "goals", "tracker",
+                     "people", "reviews", "notes", "custom_tiles")
+
+
+def _undo_rows(store) -> dict:
+    """Every row an assistant tool can touch, as JSON-safe dicts keyed by (collection, id)."""
+    return {(c, str(row[dbm.TABLES[c][1]])): row for c in _UNDO_COLLECTIONS
+            for row in codec.encode(getattr(store.doc, c))}
+
+
+def _undo_diff(before: dict, after: dict) -> list[dict]:
+    """What one tool call did, as the inverse needs it: only the fields it touched."""
+    out = []
+    for (c, i), row in after.items():
+        old = before.get((c, i))
+        if old is None:
+            out.append({"c": c, "id": i, "op": "created", "after": row})
+        elif old != row:
+            keys = [k for k in row if row[k] != old.get(k)]
+            out.append({"c": c, "id": i, "op": "changed",
+                        "before": {k: old.get(k) for k in keys},
+                        "after": {k: row[k] for k in keys}})
+    out += [{"c": c, "id": i, "op": "deleted", "before": row}
+            for (c, i), row in before.items() if (c, i) not in after]
+    return out
 
 
 class ApiError(Exception):
@@ -364,6 +391,10 @@ class WebApp:
         self.sync_server: laysync.LayoutSyncServer | None = None
         self.layout_error = ""
         self._layout_lock = threading.RLock()
+        # One slow network job of each kind at a time; they run off the store thread.
+        self._chat_lock = threading.Lock()
+        self._classify_lock = threading.Lock()
+        self._sync_lock = threading.Lock()
         self._seed()
 
     # ------------------------------------------------------------------ plumbing
@@ -377,6 +408,26 @@ class WebApp:
 
     def secrets(self):
         return load_secrets(self.secrets_file)
+
+    def _on_store(self, fn: Callable[[], Any], store: Store | None = None) -> Any:
+        """Run ``fn`` on the store thread. Network handlers use this around their calls.
+
+        ``store`` is the store the handler began with: if it was reloaded meanwhile the step
+        is refused, so a result is never written over data the user did not see.
+        """
+        def step() -> Any:
+            if store is not None and self.store is not store:
+                raise ApiError(409, "Your data was reloaded while this was running, so it "
+                                    "was not saved. Please repeat it.")
+            return fn()
+        return step() if self.store_call is None else self.store_call(step, ())
+
+    def _provider(self):
+        provider = factory.get_provider(self.store, self.secrets())
+        if provider is None:
+            status = factory.provider_status(self.store, self.secrets())
+            raise ApiError(503, status["reason"] or "No AI provider is configured.")
+        return provider
 
     def reload_store(self) -> None:
         """Pick up what another window or program saved; run on the store thread."""
@@ -1187,16 +1238,77 @@ class WebApp:
                 "sum": round(sum(t.amount for t in txns), 2),
                 "rows": [_jsonable(t) for t in txns[offset:offset + limit]]}
 
+    def _batch_ids(self, ids: list) -> list[str]:
+        """Every id must name a transaction: one bad id refuses the whole batch."""
+        if not ids or not all(isinstance(i, str) for i in ids):
+            raise ApiError(400, "choose at least one transaction")
+        ids = list(dict.fromkeys(ids))
+        known = {t.id for t in self.store.doc.transactions}
+        missing = [i for i in ids if i not in known]
+        if missing:
+            raise ApiError(400, f"no transaction {missing[0]!r}"
+                                + (f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""))
+        return ids
+
     def bulk_category(self, body: dict) -> dict:
-        category = str(body.get("category") or "").strip()
-        if not category:
-            raise ApiError(400, "choose a category")
+        """Set (or, with an empty category, clear) categories in one snapshot, all or nothing.
+
+        Either `{"changes": [{"id", "category"}]}` (an undo restores a different category per
+        row) or `{"ids": [...], "category": "x"}`. Same meaning as PUT /api/e/transactions.
+        """
+        if "changes" in body:
+            changes = _list(body["changes"], "changes", dict)
+            wanted = {}
+            for c in changes:
+                if not isinstance(c.get("id"), str):
+                    raise ApiError(400, "choose at least one transaction")
+                if not isinstance(c.get("category") or "", str):
+                    raise ApiError(400, "a category must be text")
+                wanted[c["id"]] = (c.get("category") or "").strip()
+        else:
+            raw = body.get("category") or ""
+            if not isinstance(raw, str):
+                raise ApiError(400, "a category must be text")
+            category = raw.strip()
+            if not category:
+                raise ApiError(400, "choose a category")
+            ids_in = _list(body.get("ids"), "ids")
+            if not all(isinstance(i, str) for i in ids_in):
+                raise ApiError(400, "choose at least one transaction")
+            wanted = {i: category for i in ids_in}
+        ids = self._batch_ids(list(wanted))
+        snapshot = self.store.revision("before-bulk-category")
+        by_id = {t.id: t for t in self.store.doc.transactions}
         done = 0
-        for txn_id in _list(body.get("ids"), "ids"):
-            if review.resolve_transaction(self.store, str(txn_id), category):
+        try:
+            for txn_id in ids:
+                txn, category = by_id[txn_id], wanted[txn_id]
+                if category.casefold() == cats.UNCATEGORISED.casefold():
+                    category = ""
+                if (txn.category or "") == category:
+                    continue
+                if category:
+                    review.resolve_transaction(self.store, txn_id, category)
+                else:
+                    txn.category, txn.category_source, txn.category_confidence = None, "", None
                 done += 1
-        self._commit("set_category", f"{done} transactions", category)
+        except Exception:
+            if snapshot is not None:
+                self.store.restore(snapshot)  # never leave half a batch behind
+            raise
+        self._commit("set_category", f"{done} transactions",
+                     next(iter(wanted.values())) if len(set(wanted.values())) == 1 else "")
         return {"updated": done}
+
+    def bulk_delete(self, body: dict) -> dict:
+        ids = self._batch_ids(_list(body.get("ids"), "ids"))
+        self.store.revision("before-delete")
+        doomed = set(ids)
+        self.store.doc.transactions[:] = [t for t in self.store.doc.transactions
+                                          if t.id not in doomed]
+        self.store.version += 1
+        self._commit("delete", f"{len(ids)} transactions")
+        return {"deleted": len(ids)}
 
     # ------------------------------------------------------------------ review
 
@@ -1242,26 +1354,31 @@ class WebApp:
         return {"ok": True, "open": review.open_count(self.store.view())}
 
     def review_suggest(self, review_id: str, body: dict) -> dict:
-        """A category from the user's own description of a transaction (the mockup's AI field)."""
-        item = next((i for i in review.open_items(self.store.view()) if i.id == review_id), None)
-        if item is None:
-            raise ApiError(404, "that question was already answered")
-        note = str(body.get("note") or "").strip()
-        if not note:
-            raise ApiError(400, "Describe the transaction first.")
-        provider = factory.get_provider(self.store, self.secrets())
-        if provider is None:
-            status = factory.provider_status(self.store, self.secrets())
-            raise ApiError(503, status["reason"] or "No AI provider is configured.")
-        txn = next((t for t in self.store.doc.transactions
-                    if t.id == item.transaction_id), None)
-        if txn is None:
-            raise ApiError(404, "that transaction is no longer in the store")
-        row = {"date": txn.date.isoformat() if txn.date else None,
-               "description": txn.description, "merchant": txn.merchant,
-               "amount": txn.amount, "note": note}
+        """A category from the user's own description of a transaction (the mockup's AI field).
+
+        Runs on the request thread: only the lookup holds the store, not the provider call.
+        """
+        def prepare():
+            item = next((i for i in review.open_items(self.store.view())
+                         if i.id == review_id), None)
+            if item is None:
+                raise ApiError(404, "that question was already answered")
+            note = str(body.get("note") or "").strip()
+            if not note:
+                raise ApiError(400, "Describe the transaction first.")
+            provider = self._provider()
+            txn = next((t for t in self.store.doc.transactions
+                        if t.id == item.transaction_id), None)
+            if txn is None:
+                raise ApiError(404, "that transaction is no longer in the store")
+            row = {"date": txn.date.isoformat() if txn.date else None,
+                   "description": txn.description, "merchant": txn.merchant,
+                   "amount": txn.amount, "note": note}
+            return provider, row, classify.category_options(self.store.view())
+
+        provider, row, options = self._on_store(prepare)
         try:
-            answers = provider.classify([row], classify.category_options(self.store.view()))
+            answers = provider.classify([row], options)
         except LLMError as exc:
             raise ApiError(502, str(exc)) from exc
         if not answers:
@@ -1299,16 +1416,17 @@ class WebApp:
         return _jsonable(rule)
 
     def classify_now(self) -> dict:
-        provider = factory.get_provider(self.store, self.secrets())
-        if provider is None:
-            status = factory.provider_status(self.store, self.secrets())
-            raise ApiError(503, status["reason"] or "No AI provider is configured.")
-        try:
-            stats = classify.classify_pending(self.store, classifier=provider)
-        except (LLMError, classify.ClassifyError) as exc:
-            raise ApiError(502, str(exc)) from exc
-        self._commit("classify_pending", "", "")
-        return _jsonable(stats)
+        """Request thread: the provider calls run off the store thread (see ``_on_store``)."""
+        with self._classify_lock:
+            store = self.store
+            run = lambda fn: self._on_store(fn, store)  # noqa: E731
+            provider = run(self._provider)
+            try:
+                stats = classify.classify_pending(store, classifier=provider, on_store=run)
+            except (LLMError, classify.ClassifyError) as exc:
+                raise ApiError(502, str(exc)) from exc
+            run(lambda: self._commit("classify_pending", "", ""))
+            return _jsonable(stats)
 
     # ------------------------------------------------------------------ import
 
@@ -1398,51 +1516,75 @@ class WebApp:
         return updates.check(__version__).to_dict()
 
     def sync_now(self) -> dict:
-        """Refresh every enabled feed; the sheet uses its ETag to skip unchanged pulls."""
-        settings = self.store.settings
-        if self.store.read_only:
-            return {"ok": False, "text": "Another window holds the store open.",
-                    "reconnect": False, "warnings": [], "imported": 0, "at": ""}
-        results: list[sync.SyncResult] = []
-        parts: list[str] = []
-        if settings.enable_bank_sync:
-            pulled = sync.run_sync(self.store, self.secrets(), today=self.today())
-            results.append(pulled)
-            parts.append(pulled.describe())
-        if settings.sheets_enabled:
-            if not settings.sheets_url:
-                failed = sync.SyncResult(ok=False, error=sync.SyncError(
-                    "Google Sheets: paste the sheet link first", kind="disabled"))
-                results.append(failed)
-                parts.append(failed.describe())
-            else:
-                try:
-                    outcome = sheets.run_sheet_sync(
-                        self.store, url=settings.sheets_url, today=self.today(),
-                        include_pending=settings.feed_include_pending,
-                        digest=settings.sheets_hash, imported_at=datetime.now())
-                except sheets.SheetError as exc:
-                    failed = sync.SyncResult(ok=False, error=sync.SyncError(str(exc)))
+        """Refresh every enabled feed; the sheet uses its ETag to skip unchanged pulls.
+
+        Request thread: the store thread only prepares and commits, never waits on a feed.
+        """
+        with self._sync_lock:
+            store = self.store
+            run = lambda fn: self._on_store(fn, store)  # noqa: E731
+
+            def plan():
+                s_ = store.settings
+                return (store.read_only, s_.enable_bank_sync, s_.sheets_enabled,
+                        s_.sheets_url, s_.feed_include_pending, s_.sheets_hash,
+                        self.secrets())
+
+            (read_only, bank, sheet, url, include_pending, digest,
+             secrets) = run(plan)
+            if read_only:
+                return {"ok": False, "text": "Another window holds the store open.",
+                        "reconnect": False, "warnings": [], "imported": 0, "at": ""}
+            results: list[sync.SyncResult] = []
+            parts: list[str] = []
+            if bank:
+                pulled = sync.run_sync(store, secrets, today=self.today(), on_store=run)
+                results.append(pulled)
+                parts.append(pulled.describe())
+            if sheet:
+                if not url:
+                    failed = sync.SyncResult(ok=False, error=sync.SyncError(
+                        "Google Sheets: paste the sheet link first", kind="disabled"))
                     results.append(failed)
                     parts.append(failed.describe())
                 else:
-                    settings.sheets_hash = outcome.digest
-                    results.append(outcome.result)
-                    parts.append(outcome.result.describe() if outcome.changed
-                                 else "Google Sheets: no changes")
-        if not results:
-            return {"ok": False, "text": "No feed is enabled — add a Redbark key or a "
-                                        "sheet link", "reconnect": False,
-                    "warnings": [], "imported": 0, "at": ""}
-        everything_ok = all(result.ok and not result.failed_accounts for result in results)
-        if everything_ok:  # a failed sync must not be stamped as "Last refreshed"
-            settings.feed_last_sync = datetime.now().isoformat(timespec="seconds")
-        self.store.save()
-        return {"ok": all(result.ok for result in results), "text": "; ".join(parts),
-                "reconnect": any(result.needs_reconnect for result in results),
-                "warnings": [warning for result in results for warning in result.warnings],
-                "imported": sum(result.imported for result in results),
-                "at": settings.feed_last_sync}
+                    try:
+                        outcome = sheets.run_sheet_sync(
+                            store, url=url, today=self.today(),
+                            include_pending=include_pending, digest=digest,
+                            imported_at=datetime.now(), on_store=run)
+                    except sheets.SheetError as exc:
+                        failed = sync.SyncResult(ok=False, error=sync.SyncError(str(exc)))
+                        results.append(failed)
+                        parts.append(failed.describe())
+                    else:
+                        if store.settings.sheets_url == url:  # not if the link changed meanwhile
+                            run(lambda: setattr(store.settings, "sheets_hash",
+                                                outcome.digest))
+                        results.append(outcome.result)
+                        parts.append(outcome.result.describe() if outcome.changed
+                                     else "Google Sheets: no changes")
+            if not results:
+                return {"ok": False, "text": "No feed is enabled — add a Redbark key or a "
+                                            "sheet link", "reconnect": False,
+                        "warnings": [], "imported": 0, "at": ""}
+            everything_ok = all(result.ok and not result.failed_accounts
+                                for result in results)
+
+            def commit():
+                if everything_ok:  # a failed sync must not be stamped as "Last refreshed"
+                    store.settings.feed_last_sync = datetime.now().isoformat(
+                        timespec="seconds")
+                store.save()
+                return store.settings.feed_last_sync
+
+            at = run(commit)
+            return {"ok": all(result.ok for result in results), "text": "; ".join(parts),
+                    "reconnect": any(result.needs_reconnect for result in results),
+                    "warnings": [warning for result in results
+                                 for warning in result.warnings],
+                    "imported": sum(result.imported for result in results),
+                    "at": at}
 
     # ------------------------------------------------------------------ transfers
 
@@ -1521,16 +1663,18 @@ class WebApp:
         message = str(body.get("message") or "").strip()
         if not message:
             raise ApiError(400, "A message is required.")
-        provider = factory.get_provider(self.store, self.secrets())
-        if provider is None:
-            status = factory.provider_status(self.store, self.secrets())
-            raise ApiError(503, status["reason"] or "No AI provider is configured.")
-        try:
-            chat.send(self.store, message, provider=provider, today=self.today(),
-                      save=True, context=str(body.get("context") or ""))
-        except LLMError as exc:
-            raise ApiError(502, str(exc)) from exc
-        return self.chat_history({"limit": "60"})
+        # Request thread: the model's reply is awaited here, and only each step that touches
+        # the ledger (reading it, running a tool, saving) goes to the store thread.
+        with self._chat_lock:
+            store = self.store
+            run = lambda fn: self._on_store(fn, store)  # noqa: E731
+            provider = run(self._provider)
+            try:
+                chat.send(store, message, provider=provider, today=self.today(),
+                          save=True, context=str(body.get("context") or ""), on_store=run)
+            except LLMError as exc:
+                raise ApiError(502, str(exc)) from exc
+            return run(lambda: self.chat_history({"limit": "60"}))
 
     def chat_clear(self) -> dict:
         count = chat.clear(self.store)
@@ -1567,6 +1711,7 @@ class WebApp:
     def proposal_approve(self, proposal_id: str) -> dict:
         entry = self._proposal(proposal_id)
         snapshot = self.store.revision("before-approve")
+        rows = _undo_rows(self.store)
         result = json.loads(execute_tool(self.store, entry.tool, dict(entry.args or {}),
                                          today=self.today(), approved=True))
         if "error" in result:
@@ -1574,7 +1719,17 @@ class WebApp:
         self.store.doc.proposals.remove(entry)
         self.store.save()
         undo_id = None
-        if snapshot is not None:
+        changes = _undo_diff(rows, _undo_rows(self.store))
+        if changes:
+            undo_id = new_id("undo")
+            now = time.time()
+            records = [r for r in self._undo_records() if r["expires"] > now]
+            records.append({"id": undo_id, "expires": now + UNDO_SECONDS,
+                            "tool": entry.tool, "changes": changes})
+            self._save_undo(records[-UNDO_KEEP:])
+        elif snapshot is not None:
+            # No store rows changed (a profile or file write): only the whole-store
+            # snapshot can undo it, and only while nothing else has changed.
             undo_id = new_id("undo")
             queue = self.store.__dict__.setdefault("undo", {})
             now = time.monotonic()
@@ -1585,8 +1740,53 @@ class WebApp:
             queue[undo_id] = (snapshot, self.store.version, now + UNDO_SECONDS)
         return {"ok": True, "result": result, "undo_id": undo_id}
 
+    def _undo_records(self) -> list[dict]:
+        row = self.store._conn.execute(
+            f'SELECT value FROM "{dbm.META_TABLE}" WHERE key = ?', (UNDO_META,)).fetchone()
+        return json.loads(row["value"]) if row else []
+
+    def _save_undo(self, records: list[dict]) -> None:
+        conn = self.store._conn
+        conn.execute(f'INSERT OR REPLACE INTO "{dbm.META_TABLE}" (key, value) VALUES (?, ?)',
+                     (UNDO_META, json.dumps(records)))
+        conn.commit()
+
+    def _undo_precise(self, records: list[dict], record: dict) -> dict:
+        rows = _undo_rows(self.store)
+        for ch in record["changes"]:
+            now = rows.get((ch["c"], ch["id"]))
+            if ch["op"] == "created":
+                bad = now != ch["after"]
+                what = "was edited"
+            elif ch["op"] == "changed":
+                bad = now is None or any(now.get(k) != v for k, v in ch["after"].items())
+                what = "changed " + ", ".join(ch["after"])
+            else:
+                bad = now is not None
+                what = "was re-created"
+            if bad:
+                raise ApiError(409, f"{ch['c']} {ch['id']} {what} since the approval, so "
+                                    "undoing would overwrite that; undo it by hand instead")
+        for ch in record["changes"]:
+            cls = dbm.TABLES[ch["c"]][0]
+            now = rows.get((ch["c"], ch["id"]))
+            if ch["op"] == "created":
+                self.store.remove(ch["c"], ch["id"])
+            elif ch["op"] == "changed":
+                self.store.update(ch["c"], codec.decode_dataclass(cls, now | ch["before"]))
+            else:
+                self.store.add(ch["c"], codec.decode_dataclass(cls, ch["before"]))
+        self.store.save()
+        self._save_undo([r for r in records if r is not record])
+        self.cache.clear()
+        return {"ok": True}
+
     def proposal_undo(self, body: dict) -> dict:
         undo_id = str(body.get("id") or "")
+        records = [r for r in self._undo_records() if r["expires"] > time.time()]
+        record = next((r for r in records if r["id"] == undo_id), None)
+        if record is not None:
+            return self._undo_precise(records, record)
         queue = self.store.__dict__.get("undo") or {}
         entry = queue.pop(undo_id, None)
         if entry is None or entry[2] < time.monotonic():
@@ -1618,7 +1818,7 @@ class WebApp:
                 "off": sorted(off)}
 
     def ai_models(self) -> dict:
-        config = factory.resolve(self.store, self.secrets())
+        config = self._on_store(lambda: factory.resolve(self.store, self.secrets()))
         models: list[str] = []
         if config["provider"]:
             try:
@@ -1629,13 +1829,14 @@ class WebApp:
         return {"provider": config["provider"], "model": config["model"], "models": models}
 
     def ai_test(self, body: dict) -> dict:
-        provider = str(body.get("provider") or self.store.settings.ai_provider)
-        secrets = self.secrets()
-        key = str(body.get("api_key") or getattr(secrets, f"llm_{provider}", "") or "")
-        ok, text = factory.test_key(provider, str(body.get("model")
-                                                   or self.store.settings.ai_model),
-                                    key, body.get("base_url") or
-                                    self.store.settings.ai_base_url or None)
+        def prepare():
+            provider = str(body.get("provider") or self.store.settings.ai_provider)
+            secrets = self.secrets()
+            key = str(body.get("api_key") or getattr(secrets, f"llm_{provider}", "") or "")
+            return (provider, str(body.get("model") or self.store.settings.ai_model), key,
+                    body.get("base_url") or self.store.settings.ai_base_url or None)
+
+        ok, text = factory.test_key(*self._on_store(prepare))  # the network call, off-thread
         return {"ok": ok, "text": text}
 
     def secret_set(self, name: str, body: dict) -> dict:
@@ -1827,7 +2028,10 @@ Route = tuple[str, "re.Pattern[str]", Callable[..., Any]]
 
 
 def _routes(app: WebApp) -> list[Route]:
-    def r(method: str, pattern: str, fn: Callable[..., Any]) -> Route:
+    def r(method: str, pattern: str, fn: Callable[..., Any], *, offstore: bool = False) -> Route:
+        # An off-store handler runs on the request thread and hands the store thread only
+        # the steps that touch data; it is for routes that wait on the network.
+        fn.offstore = offstore  # type: ignore[attr-defined]
         return method, re.compile(f"^{pattern}$"), fn
 
     return [
@@ -1852,6 +2056,7 @@ def _routes(app: WebApp) -> list[Route]:
         r("POST", "/api/charges/track", lambda m, q, b: app.track_charge(b)),
         r("GET", "/api/transactions", lambda m, q, b: app.transactions(q)),
         r("POST", "/api/transactions/category", lambda m, q, b: app.bulk_category(b)),
+        r("POST", "/api/transactions/delete", lambda m, q, b: app.bulk_delete(b)),
         r("POST", "/api/items/([^/]+)/occurrence", lambda m, q, b: app.occurrence(m[1], b)),
         r("GET", "/api/e/(\\w+)", lambda m, q, b: app.entity_list(m[1], q)),
         r("POST", "/api/e/(\\w+)", lambda m, q, b: app.entity_save(m[1], None, b)),
@@ -1862,13 +2067,13 @@ def _routes(app: WebApp) -> list[Route]:
         r("POST", "/api/review/accept-all", lambda m, q, b: app.review_accept_all()),
         r("POST", "/api/review/([^/]+)/resolve", lambda m, q, b: app.review_resolve(m[1], b)),
         r("POST", "/api/review/([^/]+)/skip", lambda m, q, b: app.review_skip(m[1])),
-        r("POST", "/api/review/([^/]+)/suggest", lambda m, q, b: app.review_suggest(m[1], b)),
+        r("POST", "/api/review/([^/]+)/suggest", lambda m, q, b: app.review_suggest(m[1], b), offstore=True),
         r("GET", "/api/suggestions", lambda m, q, b: app.suggestions()),
         r("POST", "/api/suggestions/accept", lambda m, q, b: app.suggestion_accept(b)),
-        r("POST", "/api/classify", lambda m, q, b: app.classify_now()),
+        r("POST", "/api/classify", lambda m, q, b: app.classify_now(), offstore=True),
         r("POST", "/api/import", lambda m, q, b: app.import_files(b)),
         r("POST", "/api/import/scan", lambda m, q, b: app.scan_inbox(b)),
-        r("POST", "/api/sync", lambda m, q, b: app.sync_now()),
+        r("POST", "/api/sync", lambda m, q, b: app.sync_now(), offstore=True),
         r("GET", "/api/update", lambda m, q, b: app.check_update()),
         r("GET", "/api/transfers", lambda m, q, b: app.transfers_detect()),
         r("POST", "/api/transfers", lambda m, q, b: app.transfers_apply(b)),
@@ -1876,7 +2081,7 @@ def _routes(app: WebApp) -> list[Route]:
         r("GET", "/api/schema", lambda m, q, b: app.schema()),
         r("GET", "/api/search", lambda m, q, b: app.search(q)),
         r("GET", "/api/chat", lambda m, q, b: app.chat_history(q)),
-        r("POST", "/api/chat", lambda m, q, b: app.chat_send(b)),
+        r("POST", "/api/chat", lambda m, q, b: app.chat_send(b), offstore=True),
         r("DELETE", "/api/chat", lambda m, q, b: app.chat_clear()),
         r("DELETE", "/api/chat/([^/]+)", lambda m, q, b: app.chat_delete(m[1])),
         r("POST", "/api/chat/truncate", lambda m, q, b: app.chat_truncate(b)),
@@ -1884,8 +2089,8 @@ def _routes(app: WebApp) -> list[Route]:
         r("POST", "/api/proposals/([^/]+)/approve", lambda m, q, b: app.proposal_approve(m[1])),
         r("POST", "/api/proposals/([^/]+)/reject", lambda m, q, b: app.proposal_reject(m[1])),
         r("POST", "/api/proposals/undo", lambda m, q, b: app.proposal_undo(b)),
-        r("GET", "/api/ai/models", lambda m, q, b: app.ai_models()),
-        r("POST", "/api/ai/test", lambda m, q, b: app.ai_test(b)),
+        r("GET", "/api/ai/models", lambda m, q, b: app.ai_models(), offstore=True),
+        r("POST", "/api/ai/test", lambda m, q, b: app.ai_test(b), offstore=True),
         r("PUT", "/api/secrets/(\\w+)", lambda m, q, b: app.secret_set(m[1], b)),
         r("DELETE", "/api/secrets/(\\w+)", lambda m, q, b: app.secret_clear(m[1])),
         r("DELETE", "/api/secrets", lambda m, q, b: app.secret_clear(None)),
@@ -1983,7 +2188,8 @@ class Server:
             match = pattern.match(route)
             if match and verb == method:
                 try:
-                    result = self.worker.submit(fn, match, query, body).result()
+                    result = (fn(match, query, body) if getattr(fn, "offstore", False)
+                              else self.worker.submit(fn, match, query, body).result())
                     return 200, result
                 except ApiError as exc:
                     return exc.status, {"error": exc.message}

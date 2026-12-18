@@ -2,9 +2,8 @@ import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
 import { Button, Markdown, Popout, PopBody, ask } from "../components/ui";
 import { errorText, refresh, toast, type Pop } from "../state";
+import { DRAFT, withDraft, type Note } from "../notes";
 
-interface Note { id: string; title: string; body: string; order: number }
-const DRAFT = "__draft";
 
 /** The notepad: tabs, a markdown editor and a Preview toggle (§6.3). Also used in a popout. */
 export function NotesEditor({ compact, focusId }: { compact?: boolean; version?: number; focusId?: string }) {
@@ -16,11 +15,7 @@ export function NotesEditor({ compact, focusId }: { compact?: boolean; version?:
 
   const load = async (select?: string) => {
     try {
-      let rows = (await api.get<{ rows: Note[] }>("/api/e/notes")).rows;
-      if (!rows.length) {
-        // An empty notepad is one blank tab, never a vanished tile (§8); it is only saved once edited.
-        rows = [{ id: DRAFT, title: "Untitled", body: "", order: 0 }];
-      }
+      const rows = withDraft((await api.get<{ rows: Note[] }>("/api/e/notes")).rows);
       rows.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
       setNotes(rows);
       setCur((c) => select ?? (c && rows.some((r) => r.id === c) ? c : rows[0].id));

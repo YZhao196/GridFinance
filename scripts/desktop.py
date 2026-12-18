@@ -7,8 +7,9 @@ headless use and automation.
 
 The window is frameless: the page draws its own titlebar, and the buttons there call
 :class:`_DesktopApi`. Windows loses the parts the system frame used to provide, so the
-Win32 messages below put back edge resizing, taskbar-aware maximising and a draggable
-titlebar. macOS keeps its own window manager and uses pywebview's move/maximise calls.
+Win32 messages below put back taskbar-aware maximising, and the page drives the draggable
+titlebar and the edge resizing through :class:`_DesktopApi`. macOS keeps its own window
+manager and uses pywebview's move/maximise calls.
 """
 
 from __future__ import annotations
@@ -28,8 +29,6 @@ TITLE = "GridFinance"
 _IS_WINDOWS = sys.platform == "win32"
 _WM_NCCALCSIZE = 0x0083
 _WM_GETMINMAXINFO = 0x0024
-_WM_NCHITTEST = 0x0084
-_WM_NCLBUTTONDOWN = 0x00A1
 _WM_CLOSE = 0x0010
 _GWL_STYLE = -16
 _GWLP_WNDPROC = -4
@@ -40,8 +39,7 @@ _SWP_NOMOVE = 0x0002
 _SWP_NOZORDER = 0x0004
 _SWP_NOACTIVATE = 0x0010
 _SWP_FRAMECHANGED = 0x0020
-_HT = {"left": 10, "right": 11, "top": 12, "topleft": 13, "topright": 14,
-       "bottom": 15, "bottomleft": 16, "bottomright": 17}
+_MIN_SIZE = (1024, 640)
 
 if _IS_WINDOWS:
     from ctypes import wintypes
@@ -95,12 +93,6 @@ def _is_maximized(hwnd) -> bool:
     return _IS_WINDOWS and hwnd is not None and bool(_user32.IsZoomed(hwnd))
 
 
-def _start_move(hwnd, hit: int) -> None:
-    """Hand the mouse over to the system's own resize loop."""
-    _user32.ReleaseCapture()
-    _user32.SendMessageW(hwnd, _WM_NCLBUTTONDOWN, hit, 0)
-
-
 def _fill_minmax(hwnd, lparam) -> None:
     """Maximise to the work area — a frameless window otherwise covers the taskbar."""
     info = ctypes.cast(lparam, ctypes.POINTER(_MINMAXINFO)).contents
@@ -114,36 +106,8 @@ def _fill_minmax(hwnd, lparam) -> None:
         info.ptMaxSize.x = work.right - work.left
         info.ptMaxSize.y = work.bottom - work.top
     scale = (_user32.GetDpiForWindow(hwnd) or 96) / 96
-    info.ptMinTrackSize.x = round(1024 * scale)
-    info.ptMinTrackSize.y = round(640 * scale)
-
-
-def _hit_test(hwnd, lparam) -> int | None:
-    rect = wintypes.RECT()
-    _user32.GetWindowRect(hwnd, ctypes.byref(rect))
-    x = ctypes.c_short(lparam & 0xFFFF).value
-    y = ctypes.c_short((lparam >> 16) & 0xFFFF).value
-    scale = (_user32.GetDpiForWindow(hwnd) or 96) / 96
-    edge = max(4, round(6 * scale))
-    left, right = x < rect.left + edge, x >= rect.right - edge
-    top, bottom = y < rect.top + edge, y >= rect.bottom - edge
-    if top and left:
-        return 13
-    if top and right:
-        return 14
-    if bottom and left:
-        return 16
-    if bottom and right:
-        return 17
-    if left:
-        return 10
-    if right:
-        return 11
-    if top:
-        return 12
-    if bottom:
-        return 15
-    return None
+    info.ptMinTrackSize.x = round(_MIN_SIZE[0] * scale)
+    info.ptMinTrackSize.y = round(_MIN_SIZE[1] * scale)
 
 
 def _window_proc(hwnd, msg, wparam, lparam):
@@ -158,10 +122,6 @@ def _window_proc(hwnd, msg, wparam, lparam):
     if msg == _WM_GETMINMAXINFO:
         _fill_minmax(hwnd, lparam)
         return 0
-    if msg == _WM_NCHITTEST:
-        hit = _hit_test(hwnd, lparam)
-        if hit is not None:
-            return hit
     return _user32.CallWindowProcW(_old_proc, hwnd, msg, wparam, lparam)
 
 
@@ -269,10 +229,24 @@ class _DesktopApi:
             except Exception:
                 pass
 
-    def begin_resize(self, edge: str) -> None:
-        hit = _HT.get(str(edge).strip().lower())
-        if self.hwnd and hit:
-            _start_move(self.hwnd, hit)
+    def bounds(self) -> dict:
+        """The window's outer rectangle in physical pixels, and its minimum size."""
+        if not self.hwnd:
+            return {"x": 0, "y": 0, "w": 0, "h": 0, "min_w": 0, "min_h": 0}
+        rect = wintypes.RECT()
+        _user32.GetWindowRect(self.hwnd, ctypes.byref(rect))
+        scale = (_user32.GetDpiForWindow(self.hwnd) or 96) / 96
+        return {"x": rect.left, "y": rect.top, "w": rect.right - rect.left,
+                "h": rect.bottom - rect.top, "min_w": round(_MIN_SIZE[0] * scale),
+                "min_h": round(_MIN_SIZE[1] * scale)}
+
+    def resize_to(self, x, y, w, h) -> None:
+        """Set the outer rectangle. The page drives edge resizing with this, as it drives
+        the titlebar drag: the WebView2 child window owns the mouse over the whole client
+        area, so the system's own sizing loop never sees a drag that starts there."""
+        if self.hwnd:
+            _user32.SetWindowPos(self.hwnd, 0, int(x), int(y), int(w), int(h),
+                                 _SWP_NOZORDER | _SWP_NOACTIVATE)
 
     def open_url(self, url: str) -> bool:
         """Open a release page in the default browser; nothing else is allowed."""
@@ -342,6 +316,9 @@ def _window(server, url: str) -> None:
 
 
 def _message(text: str) -> None:
+    if sys.stderr is not None and sys.stderr.isatty():
+        print(text, file=sys.stderr)  # launched from a terminal: say it there, no blocking dialog
+        return
     if sys.platform == "win32":
         ctypes.windll.user32.MessageBoxW(None, text, "GridFinance", 0x10)
     elif sys.platform == "darwin":
@@ -358,8 +335,12 @@ def _message(text: str) -> None:
 
 def _runtime_hint() -> str:
     if sys.platform == "darwin":
-        return "The macOS system WebKit runtime is required for the desktop window."
-    return ("Microsoft Edge WebView2 Runtime is required for the desktop window.")
+        return ("The macOS system WebKit runtime is required for the desktop window. "
+                "Update macOS, then start GridFinance again.")
+    return ("Microsoft Edge WebView2 Runtime is required for the desktop window. "
+            "Install the Evergreen runtime from "
+            "https://developer.microsoft.com/microsoft-edge/webview2/ "
+            "and start GridFinance again.")
 
 
 def _parse_args(argv=None):
@@ -425,9 +406,11 @@ def main() -> None:
         # No log exists when the data folder itself could not be created: say nothing then.
         # A demo run writes no log at all.
         pointer = f"The details are in {log}.\n\n" if not args.demo and log.is_file() else ""
-        _message("GridFinance could not start.\n\n"
-                 + pointer
-                 + (_runtime_hint() if in_window else f"{type(exc).__name__}: {exc}"))
+        in_use = isinstance(exc, OSError) and exc.errno in (98, 48, 10048)  # EADDRINUSE
+        detail = (f"Port {args.port or DEFAULT_PORT} is already in use; GridFinance may already be running."
+                  if in_use else
+                  _runtime_hint() if in_window else f"{type(exc).__name__}: {exc}")
+        _message("GridFinance could not start.\n\n" + pointer + detail)
         raise
 
 

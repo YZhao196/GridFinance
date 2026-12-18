@@ -21,9 +21,10 @@ import csv
 import hashlib
 import io
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -288,14 +289,24 @@ def run_sheet_sync(
     digest: str = "",
     transport: Transport | None = None,
     imported_at: datetime | None = None,
+    on_store: Callable[[Callable[[], Any]], Any] | None = None,
 ) -> SheetOutcome:
-    """One refresh: fetch the CSV, hash it, and import only when its bytes changed."""
+    """One refresh: fetch the CSV, hash it, and import only when its bytes changed.
+
+    ``on_store`` runs the store-touching part on the store's thread so the fetch does not
+    hold it; without one it runs inline.
+    """
     response = (transport or UrllibSheetTransport()).fetch(export_url(url))
     current = hashlib.sha256(response.body).hexdigest()
     if digest and current == digest:
         return SheetOutcome(sync.SyncResult(ok=True, provider="sheets"),
                             current, changed=False)
+    return (on_store or (lambda fn: fn()))(lambda: _import_sheet(
+        store, response, current, today=today, include_pending=include_pending,
+        imported_at=imported_at))
 
+
+def _import_sheet(store, response, current, *, today, include_pending, imported_at):
     text = response.body.decode("utf-8-sig", errors="replace")
     rows, unreadable = parse_csv(text)
     fetched = build_fetch(store, rows, include_pending=include_pending)

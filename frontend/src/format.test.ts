@@ -25,3 +25,13 @@ describe("matchIndexes", () => {
     expect(matchIndexes("Add widget", "zzz")).toBeNull();
   });
 });
+
+describe("count", () => {
+  it("prints a plain number, never money", async () => {
+    const { count } = await import("./format");
+    expect(count(3)).toBe("3");
+    expect(count(0)).toBe("0");
+    expect(count(null)).toBe("0");
+    expect(count(3)).not.toContain("$");
+  });
+});

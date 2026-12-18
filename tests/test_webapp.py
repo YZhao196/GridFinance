@@ -702,3 +702,16 @@ def test_a_second_server_cannot_bind_over_a_live_listener_and_a_restart_can(tmp_
     first.httpd.shutdown()
     first.close()
     webapp.Server(tmp_path, port=port).close()
+
+
+def test_viewing_a_fresh_store_writes_no_notes_and_no_audit_entries(tmp_path):
+    """Opening the dashboard (bootstrap, every tile, the notepad's list) must not write user data."""
+    srv = webapp.Server(tmp_path, port=0, today=date(2026, 10, 7))
+    try:
+        boot = ok(srv, "GET", "/api/bootstrap")
+        tiles = [{"key": h, "hook": h, "config": {}} for h in boot["hooks"]]
+        ok(srv, "POST", "/api/tiles", {"tiles": tiles})
+        assert ok(srv, "GET", "/api/e/notes")["rows"] == []
+        assert ok(srv, "GET", "/api/audit")["rows"] == []
+    finally:
+        srv.close()

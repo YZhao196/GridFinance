@@ -452,3 +452,43 @@ def test_an_upstream_that_echoes_the_key_never_reaches_the_error_text(monkeypatc
         complete=lambda **kw: (_ for _ in ()).throw(RuntimeError("echo sk-SECRET123"))))
     ok, text = factory.test_key("openai", "m", "sk-SECRET123")
     assert not ok and "sk-SECRET123" not in text
+
+
+def test_the_real_sdk_clients_carry_the_timeout_retry_and_base_url():
+    """Fake SDKs prove our call; this proves the real objects accept and keep it."""
+    pytest.importorskip("openai")
+    pytest.importorskip("anthropic")
+    httpx = factory._httpx()  # httpx, or httpx2 under the newest SDK majors
+    assert httpx is not None, "the SDKs are installed, so their HTTP library must be found"
+    from finance_tool.llm.anthropic_provider import AnthropicProvider
+    from finance_tool.llm.openai_provider import OpenAIProvider
+
+    for client, url in ((AnthropicProvider("k", "m", base_url="http://127.0.0.1:1")._client,
+                         "http://127.0.0.1:1"),
+                        (OpenAIProvider("k", "m", base_url="http://127.0.0.1:2/v1")._client,
+                         "http://127.0.0.1:2/v1")):
+        assert client.timeout == httpx.Timeout(60, connect=5)
+        assert client.max_retries == 1
+        assert client._client.follow_redirects is False
+        assert str(client.base_url).rstrip("/") == url
+
+
+def test_an_sdk_without_the_thinking_keyword_still_answers(monkeypatch):
+    seen = {}
+
+    class Messages:
+        def create(self, *, model, max_tokens, messages, system=None, tools=None):  # no thinking
+            seen.update(model=model, max_tokens=max_tokens)
+            return _Response([_Block("text", text="ok")])
+
+    module = _install_anthropic(monkeypatch, None)
+
+    class Client:
+        def __init__(self, api_key, **kwargs):
+            self.messages = Messages()
+
+    module.Anthropic = Client
+    provider = factory.build({"provider": "anthropic", "model": "m", "api_key": "k",
+                              "effort": "high"})
+    turn = provider.complete(system="s", messages=[base.neutral_user("hi")])
+    assert turn.text == "ok" and "model" in seen

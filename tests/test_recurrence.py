@@ -558,3 +558,24 @@ def test_every_fixture_item_generates_without_raising_over_a_wide_range():
         dates = rec.occurrence_dates(defn, *wide, include_cancelled=True)
         assert dates == sorted(dates)
         assert all(isinstance(d, date) for d in dates)
+
+
+def _due(day, occ):
+    defn = item(start=date(2026, 1, 1), due=day, recurrence={"rrule": "FREQ=DAILY"})
+    return rec.effective(defn, occ).due
+
+
+def test_a_day_of_month_due_before_the_occurrence_day_is_next_month():
+    assert _due("5", date(2026, 3, 20)) == date(2026, 4, 5)
+    assert _due("5", date(2026, 12, 20)) == date(2027, 1, 5)  # year rollover
+    assert _due("31", date(2026, 1, 31)) == date(2026, 1, 31)  # on the day: unchanged
+    assert _due("5", date(2026, 3, 5)) == date(2026, 3, 5)
+    assert _due("20", date(2026, 3, 5)) == date(2026, 3, 20)
+    assert _due("30", date(2026, 1, 31)) == date(2026, 2, 28)  # next month clamps
+    assert _due("31", date(2026, 2, 28)) == date(2026, 2, 28)  # clamped, not before occ
+
+
+def test_a_weekly_item_with_a_day_of_month_due_and_one_offs():
+    assert _due("2", date(2026, 3, 30)) == date(2026, 4, 2)
+    oneoff = item(start=date(2026, 3, 20), due="5")
+    assert rec.effective(oneoff, date(2026, 3, 20)).due == date(2026, 4, 5)

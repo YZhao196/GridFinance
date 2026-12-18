@@ -89,6 +89,54 @@ def test_hand_touched_pending_rows_are_not_dropped(store):
     assert set(_rows(store)) == {"a", "b", "c"}
 
 
+def _vanished(store, *extra):
+    """Store pending row 'x' (plus any extras), then a sync that no longer returns them."""
+    _apply(store, _feed(_txn("x", date(2026, 9, 20), -7.0, True), *extra))
+    return _rows(store)["x"]
+
+
+@pytest.mark.parametrize("case", ["tag", "review", "audit_link", "audit_target",
+                                  "user_rule", "transfer_pair"])
+def test_referenced_pending_rows_survive_the_feed_dropping_them(store, case):
+    from finance_tool.store.entities import AuditEntry, ReviewItem
+    if case == "transfer_pair":
+        store.doc.accounts.append(Account(id="a2", name="Save", kind="savings", balance=0.0,
+                                          currency="AUD"))
+    row = _vanished(store)
+    if case == "tag":
+        row.tags = ["trip"]
+    elif case == "review":
+        store.doc.reviews.append(ReviewItem(id="r1", transaction_id=row.id, status="resolved"))
+    elif case == "audit_link":
+        store.doc.audit.append(AuditEntry(id="au1", action="settle_bill", target="item1",
+                                          detail=f"paid 2026-09-20 \u00b7 transaction {row.id}"))
+    elif case == "audit_target":
+        store.doc.audit.append(AuditEntry(id="au1", action="add_note", target=row.id))
+    elif case == "user_rule":
+        row.rule_id = "rule_mine"
+    elif case == "transfer_pair":
+        from finance_tool.store.entities import Transaction
+        store.doc.transactions.append(Transaction(
+            id="t_other", date=date(2026, 9, 20), amount=7.0, description="IN", account="a2"))
+    result = _apply(store, _feed())
+    assert "x" in _rows(store) and result.pending_dropped == 0
+
+
+def test_unreferenced_pending_row_is_dropped_and_counted_in_the_summary(store):
+    row = _vanished(store)
+    row.rule_id = "seed_coffee"  # a seed rule is the app's, not the user's
+    result = _apply(store, _feed())
+    assert "x" not in _rows(store)
+    assert result.pending_dropped == 1 and "1 dropped" in result.describe()
+
+
+def test_settled_pending_rows_are_counted_in_the_summary(store):
+    _vanished(store)
+    result = _apply(store, _feed(_txn("x", date(2026, 9, 21), -7.0, False)))
+    assert result.pending_settled == 1
+    assert "1 pending transaction(s) settled, 0 dropped" in result.describe()
+
+
 def test_pending_older_than_the_window_or_on_a_failed_account_is_kept(store):
     _apply(store, _feed(_txn("old", date(2026, 8, 1), -1.0, True),
                         _txn("p1", date(2026, 9, 20), -1.0, True)))
@@ -208,3 +256,25 @@ def test_an_account_with_unreadable_rows_counts_as_not_fully_read(monkeypatch):
     monkeypatch.setattr(feeds, "_map_redbark_transaction", lambda row, account_id: None)
     out = feeds.fetch_redbark("k", since=date(2026, 9, 1), today=TODAY, transport=Rows())
     assert out.failed_ids == ["acc_0"] and not out.errors  # kept, retried, never pruned
+
+
+def test_a_protected_pending_row_adopts_its_posted_twin_instead_of_doubling(store):
+    _apply(store, _feed(_txn("p1", date(2026, 9, 20), -33.0, True),
+                        _txn("p2", date(2026, 9, 21), -12.5, True)))
+    rows = _rows(store)
+    rows["p1"].tags = ["holiday"]  # the user touched this one
+    # The bank re-issues both as posted under new ids: p1 must keep its tag on ONE row.
+    _apply(store, _feed(_txn("s1", date(2026, 9, 22), -33.0, False),
+                        _txn("s2", date(2026, 9, 22), -12.5, False)))
+
+    after = _rows(store)
+    assert set(after) == {"s1", "s2"}  # no pending twin left behind, spend counted once
+    assert after["s1"].tags == ["holiday"] and after["s1"].status == "posted"
+
+
+def test_an_ambiguous_twin_is_left_alone(store):
+    _apply(store, _feed(_txn("p1", date(2026, 9, 20), -33.0, True)))
+    _rows(store)["p1"].tags = ["holiday"]
+    _apply(store, _feed(_txn("s1", date(2026, 9, 21), -33.0, False),
+                        _txn("s2", date(2026, 9, 22), -33.0, False)))  # two equal candidates
+    assert "p1" in _rows(store) and {"s1", "s2"} <= set(_rows(store))

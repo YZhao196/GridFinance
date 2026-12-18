@@ -87,6 +87,31 @@ function useInboxPoll() {
 /** Edge grips, because a frameless window has no system resize border of its own. */
 const EDGES = ["top", "right", "bottom", "left", "topleft", "topright", "bottomleft", "bottomright"] as const;
 
+/** Drag an edge: the new rectangle is the old one moved by the pointer, clamped to the minimum size. */
+function startResize(api: NonNullable<typeof desktop.value>, edge: string, e: MouseEvent) {
+  const sx = e.screenX, sy = e.screenY;
+  const dpr = window.devicePixelRatio || 1; // screenX is in CSS pixels, the window rectangle in physical ones
+  let box: Awaited<ReturnType<typeof api.bounds>> | null = null;
+  let busy = false;
+  const move = async (ev: MouseEvent) => {
+    if (busy) return;
+    busy = true;
+    try {
+      box ??= await api.bounds();
+      const dx = (ev.screenX - sx) * dpr, dy = (ev.screenY - sy) * dpr;
+      let { x, y, w, h } = box;
+      if (edge.includes("right")) w = Math.max(box.min_w, box.w + dx);
+      if (edge.includes("bottom")) h = Math.max(box.min_h, box.h + dy);
+      if (edge.includes("left")) { w = Math.max(box.min_w, box.w - dx); x = box.x + box.w - w; }
+      if (edge.includes("top")) { h = Math.max(box.min_h, box.h - dy); y = box.y + box.h - h; }
+      await api.resize_to(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+    } finally { busy = false; }
+  };
+  const stop = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", stop); };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", stop);
+}
+
 function WindowEdges() {
   const api = desktop.value;
   if (!api || !resizable.value || maximized.value) return null;
@@ -94,7 +119,7 @@ function WindowEdges() {
     <div class="win-resize-layer" aria-hidden="true">
       {EDGES.map((edge) => (
         <div key={edge} class={`win-resize ${edge}`}
-          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); api.begin_resize(edge); }} />
+          onMouseDown={(e) => { e.preventDefault(); e.stopPropagation(); startResize(api, edge, e); }} />
       ))}
     </div>
   );
