@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EM, MINUS, money, matchIndexes } from "./format";
+import { EM, MINUS, money, matchIndexes, pct } from "./format";
 
 describe("money", () => {
   it("prints an em dash for absence, never $0.00", () => {
@@ -15,6 +15,12 @@ describe("money", () => {
   });
   it("compacts thousands", () => {
     expect(money(6800, { compact: true })).toBe("$6.8k");
+  });
+  it("compacts millions, billions and trillions", () => {
+    expect(money(1234567, { compact: true })).toBe("$1.2M");
+    expect(money(-1482625919, { compact: true })).toBe(`${MINUS}$1.5B`);
+    expect(money(123456789012, { compact: true })).toBe("$123B");
+    expect(money(5e12, { compact: true })).toBe("$5T");
   });
 });
 
@@ -33,5 +39,12 @@ describe("count", () => {
     expect(count(0)).toBe("0");
     expect(count(null)).toBe("0");
     expect(count(3)).not.toContain("$");
+  });
+});
+
+describe("pct", () => {
+  it("prints an em dash for NaN", () => {
+    expect(pct(Number.NaN)).toBe(EM);
+    expect(pct(0.5)).toBe("50%");
   });
 });

@@ -6,7 +6,7 @@ import { TipHost } from "./components/charts";
 import { desktop, initDesktop, maximized, resizable } from "./desktop";
 import { Notifications, PageHead, Palette, Rail, Teach, Topbar, paletteOpen, railCollapsed, renaming } from "./Shell";
 import {
-  activeId, boot, closePop, editing, fatal, init, loading, loadTiles, openAssistant, openPop, page, popouts, redoLayout, refresh, selections, setSelection, toast, errorText, undoLayout,
+  activeId, boot, closePop, confirmation, editing, fatal, init, loading, loadTiles, openAssistant, openPop, page, popouts, redoLayout, refresh, selections, setSelection, toast, errorText, undoLayout,
 } from "./state";
 import { checkForUpdate, openUpdate, update } from "./updates";
 import { ChatPop } from "./surfaces/Chat";
@@ -36,7 +36,7 @@ function useKeyboard() {
       if (ctrl && !typing && page.value === "canvas" && editing.value && e.key.toLowerCase() === "z") { e.preventDefault(); e.shiftKey ? redoLayout() : undoLayout(); return; }
       if (ctrl && !typing && page.value === "canvas" && editing.value && e.key.toLowerCase() === "y") { e.preventDefault(); redoLayout(); return; }
       if (ctrl && !e.shiftKey && e.key.toLowerCase() === "i") { e.preventDefault(); openPop("import", {}); return; }
-      if (e.key === "Escape" && !e.defaultPrevented) {
+      if (e.key === "Escape" && !e.defaultPrevented && !confirmation.value) {
         // Escape unwinds one layer at a time: popout, then filter, then edit mode (§7).
         if (paletteOpen.value) paletteOpen.value = false;
         else if (renaming.value) renaming.value = false;

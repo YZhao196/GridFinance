@@ -121,8 +121,8 @@ export function SheetsPage() {
     window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
   }, [picked, rows]);
   // Keep the table readable as the window narrows: drop the least important columns first.
-  const showAccount = winW >= 900;
-  const showCategory = winW >= 640;
+  const showAccount = winW >= 1100;
+  const showCategory = winW >= 800;
   const heads: [string, string, string][] = [
     ["date", "Date", "86px"], ["description", "Description", ""],
     ...(showAccount ? [["account", "Account", "130px"] as [string, string, string]] : []),
@@ -185,7 +185,7 @@ export function SheetsPage() {
                     </select>
                   ) : <><span class="ell">{t.category ?? <span class="muted">Uncategorised</span>}</span>{t.needs_review && <Chip kind="warn">review</Chip>}</>}
                 </span>}
-                <span class={`money ${signClass(t.amount)}`}>{money(t.amount)}</span>
+                <span class={`money ${signClass(t.amount)}`} title={money(t.amount)}>{money(t.amount)}</span>
               </div>
             ))}
           </div>

@@ -28,9 +28,9 @@
      Four steps. Micro labels may use --dim; body copy may not.          */
   --fg:            #f1efe9;   /* primary copy, headings, values       */
   --muted:         #98948c;   /* secondary copy, column labels        */
-  --dim:           #5c5a55;   /* hints, disabled, decorative glyphs   */
+  --dim:           #8a867e;   /* hints, disabled, decorative glyphs   */
   --faint:         #3b3834;   /* empty-state ghost line only          */
-  --placeholder:   #6a675f;
+  --placeholder:   #8a867e;
   --fg-inverse:    #0b0b0b;   /* text on a filled light control       */
   --white:         #ffffff;   /* solid button hover only              */
 

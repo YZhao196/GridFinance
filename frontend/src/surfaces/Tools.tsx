@@ -82,9 +82,10 @@ export function SqlPop({ pop }: { pop: Pop }) {
           <textarea ref={ta} class="txt code" rows={8} value={sql} aria-label="SQL" spellcheck={false} onInput={(e) => setSql((e.target as HTMLTextAreaElement).value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); exec(); }
-              if (e.key === "Tab") { e.preventDefault(); insert("  "); }
+              // Plain Tab must leave the editor (no keyboard trap); Ctrl+] indents instead.
+              if (e.key === "]" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); insert("  "); }
             }} />
-          <div class="row">
+          <div class="row" style={{ flexWrap: "wrap" }}>
             <Button kind="primary" onClick={exec} disabled={busy}>{busy ? "Running…" : "Run  (Ctrl+Enter)"}</Button>
             <Select label="Row limit" value={limit} onChange={setLimit} options={["50", "200", "1000"].map((l) => ({ id: l, label: `Limit ${l}` }))} class="" />
             <Select label="History" value="" onChange={(v) => v && setSql(v)} options={[{ id: "", label: "History" }, ...hist.map((h) => ({ id: h, label: h.replace(/\s+/g, " ").slice(0, 60) }))]} />

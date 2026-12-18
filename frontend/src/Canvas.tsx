@@ -171,7 +171,7 @@ export function Canvas() {
   };
 
   const onKey = (id: string) => (e: KeyboardEvent) => {
-    if (e.target !== e.currentTarget || !ARROWS[e.key]) return;
+    if (!editing.value || e.target !== e.currentTarget || !ARROWS[e.key]) return;
     e.preventDefault();
     const it = stored.find((i) => i.id === id)!;
     const d = ARROWS[e.key];

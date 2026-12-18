@@ -41,9 +41,9 @@ export const Field = ({ label, help, error, children, class: cls }: { label: str
   </label>
 );
 
-export const Toggle = ({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) => (
+export const Toggle = ({ checked, onChange, label, ariaLabel }: { checked: boolean; onChange: (v: boolean) => void; label: string; ariaLabel?: string }) => (
   <label class="check">
-    <span class="toggle"><input type="checkbox" checked={checked} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} /><i /></span>
+    <span class="toggle"><input type="checkbox" checked={checked} aria-label={ariaLabel} onChange={(e) => onChange((e.target as HTMLInputElement).checked)} /><i /></span>
     <span>{label}</span>
   </label>
 );
@@ -105,7 +105,7 @@ export function Popout({ title, id, width = 560, height, side = "center", anchor
   useEffect(() => {
     const el = ref.current;
     const prior = document.activeElement as HTMLElement | null;
-    const first = el?.querySelector<HTMLElement>("[autofocus], input:not([type=checkbox]), textarea, select, button:not(.icon-btn)") ?? el;
+    const first = el?.querySelector<HTMLElement>("[autofocus], input:not([type=checkbox]):not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not(.icon-btn):not([disabled])") ?? el;
     first?.focus({ preventScroll: true });
     return () => prior?.focus?.({ preventScroll: true });
   }, []);
@@ -150,9 +150,10 @@ export function Menu({ items, at, onClose }: { items: MenuItem[]; at: { x: numbe
       el.style.top = `${Math.max(8, Math.min(at.y, window.innerHeight - r.height - 8))}px`;
     };
     place();
+    const prior = document.activeElement as HTMLElement | null;
     el.querySelector<HTMLElement>("button:not([disabled])")?.focus();
     window.addEventListener("resize", place);
-    return () => window.removeEventListener("resize", place);
+    return () => { window.removeEventListener("resize", place); if (prior?.isConnected) prior.focus?.({ preventScroll: true }); };
   }, []);
   useEffect(() => {
     // A trigger is not "outside": it owns the toggle, so its click can close what it opened.
@@ -190,16 +191,33 @@ export function Menu({ items, at, onClose }: { items: MenuItem[]; at: { x: numbe
 
 // ---- host for popouts' registry, dialogs, toasts -------------------------------
 
-export function ConfirmHost() {
-  const c = confirmation.value;
-  if (!c) return null;
+export const ConfirmHost = () => (confirmation.value ? <ConfirmDialog c={confirmation.value} /> : null);
+
+function ConfirmDialog({ c }: { c: NonNullable<typeof confirmation.value> }) {
+  const ref = useRef<HTMLDivElement>(null);
   const close = () => (confirmation.value = null);
+  useEffect(() => {
+    const prior = document.activeElement as HTMLElement | null;
+    // Escape works wherever focus is, and Tab stays inside the dialog.
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      if (e.key !== "Tab") return;
+      const f = ref.current?.querySelectorAll<HTMLElement>("button:not([disabled])");
+      if (!f?.length) return;
+      const first = f[0], last = f[f.length - 1];
+      if (!ref.current!.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
+      else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    window.addEventListener("keydown", key);
+    ref.current?.querySelector<HTMLElement>("button")?.focus();  // autoFocus is ignored while the opener holds focus
+    return () => { window.removeEventListener("keydown", key); if (prior?.isConnected) prior.focus?.({ preventScroll: true }); };
+  }, []);
   return (
-    <div class="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}
-      onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
-      <div class="dialog" role="alertdialog" aria-label={c.title}>
+    <div class="scrim" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div class="dialog" role="alertdialog" aria-modal="true" aria-label={c.title} aria-describedby="confirm-body" ref={ref}>
         <h2>{c.title}</h2>
-        <div class="sec">{c.body}</div>
+        <div class="sec" id="confirm-body">{c.body}</div>
         <div class="pop-foot" style={{ padding: 0, border: 0, marginTop: 8 }}>
           <Button kind="ghost" onClick={close} autoFocus>Cancel</Button>
           <Button kind={c.danger ? "danger" : "primary"} onClick={async () => { close(); await c.run(); }}>{c.action}</Button>
@@ -213,7 +231,7 @@ function ToastItem({ t }: { t: { id: number; text: string; undo?: () => void | P
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { slideIn(ref.current); }, []);
   return (
-    <div class="toast row" ref={ref}>{t.text}{t.undo ? <button class="link-btn" style={{ color: "#0043ce", fontWeight: 600 }} onClick={async () => { toasts.value = toasts.value.filter((x) => x.id !== t.id); await t.undo!(); }}>Undo</button> : null}</div>
+    <div class="toast row" ref={ref}><span>{t.text}</span>{t.undo ? <button class="link-btn" style={{ fontWeight: 600 }} onClick={async () => { toasts.value = toasts.value.filter((x) => x.id !== t.id); await t.undo!(); }}>Undo</button> : null}</div>
   );
 }
 
@@ -282,7 +300,7 @@ export function DataGrid<T>({ cols, rows, onRow, tight, sort, onSort, more, rowK
           onClick={() => onRow?.(r)}
           onKeyDown={(e) => { if (onRow && (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget) { e.preventDefault(); onRow(r); } }}>
           {cols.map((c) => (
-            <span class={`${c.money ? "money row" : "ell"}`} key={c.key} role="cell">
+            <span class={`${c.money ? "money row" : "ell"}`} key={c.key} role="cell" title={c.render ? undefined : String((r as any)[c.key] ?? EM)}>
               {c.render ? c.render(r) : String((r as any)[c.key] ?? EM)}
             </span>
           ))}
@@ -294,9 +312,9 @@ export function DataGrid<T>({ cols, rows, onRow, tight, sort, onSort, more, rowK
 }
 
 /** A select over {id,label} pairs. */
-export function Select({ value, options, onChange, label, class: cls }: { value: string; options: { id: string; label: string }[]; onChange: (v: string) => void; label: string; class?: string }) {
+export function Select({ value, options, onChange, label, class: cls, disabled }: { value: string; options: { id: string; label: string }[]; onChange: (v: string) => void; label: string; class?: string; disabled?: boolean }) {
   return (
-    <select class={`sel ${cls ?? ""}`} aria-label={label} value={value} onChange={(e) => onChange((e.target as HTMLSelectElement).value)}>
+    <select class={`sel ${cls ?? ""}`} aria-label={label} disabled={disabled} value={value} onChange={(e) => onChange((e.target as HTMLSelectElement).value)}>
       {options.map((o) => <option key={o.id} value={o.id}>{o.label}</option>)}
     </select>
   );

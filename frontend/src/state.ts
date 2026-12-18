@@ -80,7 +80,7 @@ export const closeKind = (kind: string) => dismiss(popouts.value.filter((p) => p
 export function toast(text: string, undo?: () => void | Promise<void>) {
   const id = ++popId;
   toasts.value = [...toasts.value, { id, text, undo }];
-  setTimeout(() => (toasts.value = toasts.value.filter((t) => t.id !== id)), undo ? 9000 : 2800);
+  setTimeout(() => (toasts.value = toasts.value.filter((t) => t.id !== id)), undo ? 9000 : Math.min(10000, Math.max(2800, text.length * 60)));
 }
 
 export const errorText = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { Banner, Busy, Button, CategoryPicker, Chip, Check, Empty, Field, ask } from "../components/ui";
 import { longDate, money, pct, signClass } from "../format";
-import { alerts, boot, errorText, openPop, refresh, toast } from "../state";
+import { alerts, boot, confirmation, errorText, openPop, popouts, refresh, toast } from "../state";
 
 interface Item {
   id: string; question: string; reason: string; options: string[]; suggested_category: string; suggested_confidence: number | null;
@@ -141,7 +141,7 @@ export function PendingPage() {
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement;
-      if (el.closest("input, textarea, select") || e.ctrlKey || e.metaKey) return;
+      if (el.closest("input, textarea, select, [role=dialog], [role=alertdialog]") || e.ctrlKey || e.metaKey || confirmation.value || popouts.value.length) return;
       const i = shown.findIndex((r) => r.id === selected?.id);
       if (e.key === "j") setSel(shown[Math.min(shown.length - 1, i + 1)]?.id ?? null);
       if (e.key === "k") setSel(shown[Math.max(0, i - 1)]?.id ?? null);

@@ -17,7 +17,7 @@ export function SettingsPage() {
   return (
     <div class="page">
       <div class="settings page-settings">
-        <nav aria-label="Settings sections">{SECTIONS.map((s) => <button key={s} class={sec === s ? "on" : ""} onClick={() => setSec(s)}>{s}</button>)}</nav>
+        <nav aria-label="Settings sections">{SECTIONS.map((s) => <button key={s} class={sec === s ? "on" : ""} onClick={() => setSec(s)} aria-current={sec === s ? "page" : undefined}>{s}</button>)}</nav>
         <div class="pane">
           {sec === "General" && <General />}{sec === "Accounts" && <Accounts />}{sec === "Feeds" && <Feeds />}{sec === "Assistant" && <Assistant />}
           {sec === "Categorisation" && <Categorisation />}{sec === "Data" && <Data />}{sec === "Devices" && <Devices />}{sec === "Integrations" && <Integrations />}{sec === "Security" && <Security />}{sec === "About" && <About />}
@@ -29,9 +29,9 @@ export function SettingsPage() {
 
 function General() {
   const b = boot.value!, s = b.settings;
-  const Row = ({ title, tag, children, help }: { title: string; tag: string; children: any; help?: string }) => (
+  const Row = ({ title, children, help }: { title: string; children: any; help?: string }) => (
     <div class="col" style={{ gap: 6 }}>
-      <div class="row"><span class="cell-item" style={{ fontSize: 13 }}>{title}</span><span class="grow" /><span class="mono label">{tag}</span></div>
+      <div class="row"><span class="cell-item" style={{ fontSize: 13 }}>{title}</span></div>
       {children}
       {help && <span class="label">{help}</span>}
     </div>
@@ -40,16 +40,16 @@ function General() {
     <>
       <h3>General</h3>
       <div class="sec" style={{ fontSize: 12, marginTop: -8 }}>Applies immediately. Every change is saved to the store.</div>
-      <Row title="Currency" tag="currency" help={b.has_data ? "Locked because accounts and transactions already exist. Every amount is stored in this currency." : "Choose before you add accounts."}>
-        <Select label="Currency" value={s.currency} onChange={(v) => patch({ currency: v })} options={["AUD", "USD", "GBP", "EUR", "NZD", "CAD", "JPY"].map((c) => ({ id: c, label: c }))} class={b.has_data ? "locked" : ""} />
+      <Row title="Currency" help={b.has_data ? "Locked because accounts and transactions already exist. Every amount is stored in this currency." : "Choose before you add accounts."}>
+        <Select label="Currency" value={s.currency} onChange={(v) => patch({ currency: v })} options={["AUD", "USD", "GBP", "EUR", "NZD", "CAD", "JPY"].map((c) => ({ id: c, label: c }))} class={b.has_data ? "locked" : ""} disabled={b.has_data} />
       </Row>
-      <Row title="Default lens" tag="lens" help="The period every canvas opens on. The header switcher changes it for this session.">
+      <Row title="Default lens" help="The period every canvas opens on. The header switcher changes it for this session.">
         <div class="seg light wide" role="group" aria-label="Default period" style={{ alignSelf: "flex-start" }}>
           {["week", "month", "quarter", "year"].map((l) => <button key={l} class={s.lens === l ? "on" : ""} onClick={() => patch({ lens: l })}>{l[0].toUpperCase() + l.slice(1)}</button>)}
         </div>
       </Row>
       <div class="col" style={{ gap: 4 }}>
-        <div class="row"><span class="cell-item" style={{ fontSize: 13 }}>Animations</span><span class="grow" /><span class="mono label">animates</span><Toggle label="" checked={s.animate} onChange={(v) => { document.body.classList.toggle("no-anim", !v); patch({ animate: v }); }} /></div>
+        <div class="row"><span class="cell-item" style={{ fontSize: 13 }}>Animations</span><span class="grow" /><Toggle label="" ariaLabel="Animations" checked={s.animate} onChange={(v) => { document.body.classList.toggle("no-anim", !v); patch({ animate: v }); }} /></div>
         <span class="label">Tile moves, number changes and popouts. Turned off automatically when your system asks for reduced motion.</span>
       </div>
       {b.read_only && <Banner kind="warn">Another window has the store open. This one is read-only for now; nothing is written.</Banner>}
@@ -80,7 +80,7 @@ function Accounts() {
             <div class="grow"><b>{a.name}</b> <span class="label">{a.kind} · {a.currency}{a.masked ? ` · ${a.masked}` : ""}</span><div class="mono">{money(a.balance)} <span class="label">{a.balance_as_of ? `as of ${longDate(a.balance_as_of)}` : ""}</span></div></div>
             {managed
               ? <span class="tag">Managed by {provider}</span>
-              : <><Button small onClick={() => setEdit(a)}>Edit</Button><Button small kind="ghost" onClick={() => remove(a)}>Delete</Button></>}
+              : <><Button small aria-label={`Edit ${a.name}`} onClick={() => setEdit(a)}>Edit</Button><Button small kind="ghost" aria-label={`Delete ${a.name}`} onClick={() => remove(a)}>Delete</Button></>}
           </div>
         );
       })}
@@ -89,7 +89,7 @@ function Accounts() {
           <b>{edit.id ? "Edit account" : "New account"}</b>
           {err && <Banner kind="err">{err}</Banner>}
           <Field label="Name"><input class="inp" autoFocus value={edit.name} onInput={(e) => setEdit({ ...edit, name: (e.target as HTMLInputElement).value })} /></Field>
-          <div class="row"><Field label="Kind" class="grow"><Select label="Kind" value={edit.kind} onChange={(v) => setEdit({ ...edit, kind: v })} options={["transaction", "savings", "credit", "investment", "other"].map((k) => ({ id: k, label: k }))} /></Field>
+          <div class="row"><Field label="Kind" class="grow"><Select label="Kind" value={edit.kind} onChange={(v) => setEdit({ ...edit, kind: v })} options={["transaction", "savings", "credit", "investment", "other"].map((k) => ({ id: k, label: k[0].toUpperCase() + k.slice(1) }))} /></Field>
             <Field label="Balance" class="grow"><input class="inp mono" type="number" step="0.01" value={edit.balance} onInput={(e) => setEdit({ ...edit, balance: Number((e.target as HTMLInputElement).value) })} /></Field></div>
           <div class="row"><Button kind="primary" disabled={!edit.name.trim()} onClick={save}>Save</Button><Button kind="ghost" onClick={() => setEdit(null)}>Cancel</Button></div>
         </div>
