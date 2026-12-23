@@ -80,7 +80,7 @@ def add(store: Store, name: str, data: bytes, *, kept: bool, now: datetime) -> S
         same = record.sha256 == digest and record.deleted_at is None
         path = path_of(store, record) if same else None
         # The file on disk may have been edited since it was stored, so compare the bytes.
-        if path is not None and path.read_bytes() == data:
+        if path is not None and _holds(path, data):
             if kept and not record.kept:
                 record.kept, record.name = True, name
                 store.update("files", record)
@@ -94,6 +94,13 @@ def add(store: Store, name: str, data: bytes, *, kept: bool, now: datetime) -> S
     return store.add("files", StoredFile(
         id=ident, name=name, path=f"{ident}/{target.name}", mime=KINDS[ext], size=len(data),
         sha256=digest, kept=kept, added_at=now))
+
+
+def _holds(path: Path, data: bytes) -> bool:
+    try:
+        return path.read_bytes() == data
+    except OSError:                 # locked by another program: store the upload afresh
+        return False
 
 
 def _discard(path: Path) -> bool:
@@ -144,10 +151,15 @@ def remove(store: Store, records: list[StoredFile], save) -> list[StoredFile]:
     return stuck
 
 
+def referred(store: Store) -> set[str]:
+    """The files a chat message or a waiting change still points at."""
+    used = {i for m in store.doc.messages for i in (m.files or [])}
+    return used | {str((p.args or {}).get("file_id") or "") for p in store.doc.proposals}
+
+
 def purge(store: Store, now: datetime, save=None) -> int:
     """Drop chat files nothing refers to any more, and documents binned over 30 days ago."""
-    used = {i for m in store.doc.messages for i in (m.files or [])}
-    used |= {str((p.args or {}).get("file_id") or "") for p in store.doc.proposals}
+    used = referred(store)
     stale = now - timedelta(days=BIN_DAYS)
     doomed = [r for r in store.doc.files
               if (not r.kept and r.id not in used)

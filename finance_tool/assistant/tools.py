@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import date, datetime, timedelta
 
 from finance_tool.assistant.context import (
@@ -82,6 +83,47 @@ def _write_is_untrusted(store: Store, name: str, args: dict) -> bool:
     if name in WRITE_TOOLS:
         return store_has_untrusted(store)
     return False
+
+
+def reads_documents(store: Store, name: str, args, result: str, today: date) -> bool:
+    """Whether this answer can carry a document's name or note: text somebody else wrote.
+
+    Decided by where the answer comes from, not by matching the text, so cut or joined text
+    still counts and an ordinary word used as a name does not.
+    """
+    args = args if isinstance(args, dict) else {}
+    try:
+        answer = json.loads(result)
+    except ValueError:
+        answer = None
+    if name == "list_documents":
+        return isinstance(answer, dict) and bool(answer.get("items"))
+    if name == "save_document":
+        return isinstance(answer, dict) and "name" in answer
+    if name == "list_audit":
+        return isinstance(answer, list) and any(
+            _names_a_document(row.get("action"), row.get("target")) for row in answer)
+    if name == "read_tile":
+        return args.get("hook_id") == "alerts" and bool(documents.expiring(store.doc.files, today))
+    sql = ""
+    if name in ("query_sql", "create_custom_tile"):
+        sql = str(args.get("sql") or "")
+    elif name == "run_custom_tile":
+        sql = next((t.sql for t in store.doc.custom_tiles
+                    if t.id == str(args.get("tile_id") or "")), "")
+    # Judged on the query, whatever came back: an SQL error can quote the value it choked on.
+    tables = set(re.findall(r"\b(files|audit|proposals)\b", sql.lower()))
+    return (("files" in tables and bool(store.doc.files))
+            or ("audit" in tables
+                and any(_names_a_document(e.action, e.target) for e in store.doc.audit))
+            or ("proposals" in tables
+                and any(p.tool == "save_document" for p in store.doc.proposals)))
+
+
+def _names_a_document(action, target) -> bool:
+    """Whether an audit entry's detail holds a document's name or note."""
+    return (action in ("add_document", "edit_document", "delete_document")
+            or (action == "reject_ai_change" and target == "save_document"))
 
 
 def _json(payload) -> str:
@@ -547,8 +589,8 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
         # So can an attached file: while the conversation holds one, every write waits.
         entry = propose(store, name, args, now=now)
         return _json({"pending_approval": True, "action_id": entry.id,
-                      "message": "A file is attached to this conversation, so the change is "
-                                 "waiting for the user to approve it. Tell them what you "
+                      "message": "This conversation holds a file or a document's details, so "
+                                 "the change is waiting for the user to approve it. Tell them what you "
                                  "proposed; do not retry."})
     if name in WRITE_TOOLS and _write_is_untrusted(store, name, args):
         # Imported statement text can smuggle an instruction into the model. A write it
