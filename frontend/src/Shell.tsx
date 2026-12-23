@@ -357,7 +357,7 @@ export function Teach() {
   return (
     <div class="teach" role="region" aria-label="Getting started">
       <div style={{ fontWeight: 600 }}>{b.has_data ? "Welcome back to GridFinance" : "Welcome to GridFinance"}</div>
-      <div class="sec">{b.has_data ? "Your tiles are below. You can change what each one shows from its header." : "Tiles with nothing to show read No data. Add an account and import a statement and they fill in."}</div>
+      <div class="sec">{b.has_data ? "Your tiles are below. You can change what each one shows from its header." : "Empty tiles say what they are missing. Add an account and import a statement and they fill in."}</div>
       <div class="acts">
         <Button onClick={() => openPop("settings", { section: "Accounts" })}>Add an account</Button>
         <Button onClick={() => openPop("import", {})}>Import a statement</Button>

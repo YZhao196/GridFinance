@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { bandsFor, colsFor, compact, hPx, overlaps, place, wPx, xPx } from "./grid";
+import { CATALOGUE, defFor } from "./catalogue";
+import { colsFor, compact, fit, hPx, overlaps, place, wPx, xPx } from "./grid";
 
 describe("geometry", () => {
   it("is a square grid: one cell is one dot in both directions", () => {
@@ -14,16 +15,6 @@ describe("geometry", () => {
     expect(colsFor(1136)).toBe(28); // 28 * 40 - 16 = 1104
     expect(colsFor(40)).toBe(1);
     expect(colsFor(0)).toBe(1);
-  });
-});
-
-describe("bands", () => {
-  it("has inclusive lower edges and composes", () => {
-    expect(bandsFor(6, 3).compact).toBe(true);
-    expect(bandsFor(8, 3).standard).toBe(true);
-    expect(bandsFor(16, 3).wide).toBe(true);
-    const b = bandsFor(24, 5);
-    expect([b.wide, b.tall, b.full]).toEqual([true, true, true]);
   });
 });
 
@@ -83,5 +74,37 @@ describe("place", () => {
       { id: "b", x: 7, y: 0, w: 1, h: 4 },
     ], "a", { x: 4, y: 0, w: 4, h: 4 }, "right", 8);
     expect(out.find((i) => i.id === "b")!.y).toBe(4);
+  });
+});
+
+describe("size limits", () => {
+  const limits = () => ({ min: [6, 4] as [number, number], max: [12, 8] as [number, number] });
+  it("leaves a layout already inside its limits where it is", () => {
+    const items = [{ id: "a", x: 0, y: 2, w: 8, h: 4 }, { id: "b", x: 8, y: 0, w: 6, h: 4 }];
+    expect(fit(items, limits).map(({ x, y, w, h }) => [x, y, w, h])).toEqual([[0, 2, 8, 4], [8, 0, 6, 4]]);
+  });
+  it("clamps a tile and moves what it then covers down", () => {
+    const out = fit([
+      { id: "a", x: 0, y: 0, w: 1, h: 1 },
+      { id: "b", x: 0, y: 1, w: 20, h: 4 },
+    ], limits);
+    expect(out.map(({ y, w, h }) => [y, w, h])).toEqual([[0, 6, 4], [4, 12, 4]]);
+  });
+  it("never trims a neighbour below its smallest width", () => {
+    const out = place([
+      { id: "a", x: 0, y: 0, w: 8, h: 4, minW: 6 },
+      { id: "b", x: 8, y: 0, w: 8, h: 4, minW: 6 },
+    ], "a", { x: 0, y: 0, w: 12, h: 4 }, "right", 20);
+    const b = out.find((i) => i.id === "b")!;
+    expect(b.w).toBeGreaterThanOrEqual(6);
+    expect(overlaps(b, out.find((i) => i.id === "a")!)).toBe(false);
+  });
+  it("gives every tile a default between its smallest and largest size", () => {
+    for (const d of [...CATALOGUE, defFor("custom:x")]) {
+      for (const axis of [0, 1]) {
+        expect(d.size[axis], d.hook).toBeGreaterThanOrEqual(d.min[axis]);
+        expect(d.size[axis], d.hook).toBeLessThanOrEqual(d.max[axis]);
+      }
+    }
   });
 });

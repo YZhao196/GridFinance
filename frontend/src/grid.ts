@@ -19,6 +19,12 @@ export interface Rect {
 }
 export interface Item extends Rect {
   id: string;
+  /** Narrowest the tile may be trimmed to by a neighbour. */
+  minW?: number;
+}
+export interface Limits {
+  min: [number, number];
+  max: [number, number];
 }
 
 /** How many whole dots fit across the usable width. */
@@ -34,18 +40,18 @@ export const overlaps = (a: Rect, b: Rect) =>
 /** The side the mover arrives from, which decides where the tiles it meets are pushed. */
 export type Push = "left" | "right" | "down";
 
-/** Trim a tile from the side the incoming tile is entering. False when it is already 1 wide. */
+/** Trim a tile from the side the incoming tile is entering. False when it is at its narrowest. */
 function shrinkFrom(other: Item, edge: number, side: "left" | "right"): boolean {
   if (side === "right") {
     const right = other.x + other.w;
     const x = Math.max(other.x, edge);
-    if (x === other.x || right - x < 1) return false;
+    if (x === other.x || right - x < (other.minW ?? 1)) return false;
     other.x = x;
     other.w = right - x;
     return true;
   }
   const w = Math.min(other.w, edge - other.x);
-  if (w === other.w || w < 1) return false;
+  if (w === other.w || w < (other.minW ?? 1)) return false;
   other.w = w;
   return true;
 }
@@ -82,6 +88,25 @@ export function place(items: Item[], id: string, rect: Rect, push: Push = "down"
   return items.map((i) => byId.get(i.id) ?? i);
 }
 
+export const clamp2 = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
+/**
+ * Bring a saved layout inside each tile's size limits. Whatever a resized tile then covers
+ * moves down; a layout already inside its limits comes back unchanged.
+ */
+export function fit(items: Item[], limits: (id: string) => Limits): Item[] {
+  const done: Item[] = [];
+  for (const item of [...items].sort((a, b) => a.y - b.y || a.x - b.x)) {
+    const { min, max } = limits(item.id);
+    const next = { ...item, w: clamp2(item.w, min[0], max[0]), h: clamp2(item.h, min[1], max[1]), minW: min[0] };
+    let hit: Item[];
+    while ((hit = done.filter((p) => overlaps(p, next))).length) next.y = Math.max(...hit.map((p) => p.y + p.h));
+    done.push(next);
+  }
+  const byId = new Map(done.map((i) => [i.id, i]));
+  return items.map((i) => byId.get(i.id)!);
+}
+
 /** Gravity: every tile but `fixedId` rises until it meets the top edge or another tile. */
 export function compact(items: Item[], anchorId?: string, fixedId?: string): Item[] {
   const done: Item[] = [];
@@ -95,20 +120,6 @@ export function compact(items: Item[], anchorId?: string, fixedId?: string): Ite
   }
   return done;
 }
-
-export type Band = { compact: boolean; standard: boolean; wide: boolean; tall: boolean; full: boolean };
-/** Bands compose: a 24×5 tile is wide + tall + full. Widths are dots (two per old column). */
-export const bandsFor = (w: number, h: number): Band => ({
-  compact: w <= 6,
-  standard: w >= 7 && w <= 15,
-  wide: w >= 16,
-  tall: h >= 4,
-  full: w >= 24,
-});
-
-/** Rows of a tile body that fit, given the tile height in cells and a row pitch in px. */
-export const rowsThatFit = (h: number, pitch: number, headerPx: number, extraPx = 0) =>
-  Math.max(1, Math.floor((hPx(h) - 32 - headerPx - extraPx) / pitch));
 
 export const canvasHeight = (items: Rect[]) =>
   yPx(items.reduce((m, i) => Math.max(m, i.y + i.h), 0)) + HEADROOM;
