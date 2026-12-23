@@ -53,12 +53,13 @@ export function LineChart({ points, height = 120, area = true, color = "var(--se
 }) {
   const [ref, width] = useSize<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
-  useReveal(ref, dataSig(points.map((p) => p.value), width, height), width > 0);
-  const padL = axis ? 44 : 4, padR = 8, padT = 8, padB = axis ? 18 : 4;
-  const w = Math.max(40, width), h = height;
+  useReveal(ref, dataSig(points.map((p) => p.value)), width > 0);
   const all = [...points.map((p) => p.value), ...(band ? band.flatMap((b) => [b.lo, b.hi]) : [])];
   let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
   if (lo === hi) { hi = lo + 1; }
+  const padL = axis ? Math.max(...[hi, (hi + lo) / 2, lo].map((t) => format(t).length)) * 6 + 10 : 4;
+  const padR = axis ? 14 : 6, padT = 8, padB = axis ? 18 : 4;
+  const w = Math.max(40, width), h = height;
   const sx = (i: number) => padL + (points.length === 1 ? 0 : (i / (points.length - 1)) * (w - padL - padR));
   const sy = (v: number) => padT + (1 - (v - lo) / (hi - lo)) * (h - padT - padB);
   const line = points.map((p, i) => [sx(i), sy(p.value)] as [number, number]);
@@ -91,7 +92,7 @@ export function LineChart({ points, height = 120, area = true, color = "var(--se
             </g>
           ))}
           {marker && points[marker.index] && (
-            <g><circle cx={sx(marker.index)} cy={sy(points[marker.index].value)} r="5" fill="var(--negative)" /><text x={sx(marker.index)} y={sy(points[marker.index].value) - 10} text-anchor="middle" style={{ fill: "var(--negative)" }}>{marker.label}</text></g>
+            <g><circle cx={sx(marker.index)} cy={sy(points[marker.index].value)} r="5" fill="var(--negative)" /><text x={sx(marker.index)} y={Math.max(10, sy(points[marker.index].value) - 10)} text-anchor={sx(marker.index) > w - 45 ? "end" : sx(marker.index) < padL + 35 ? "start" : "middle"} style={{ fill: "var(--negative)" }}>{marker.label}</text></g>
           )}
         </svg>
       )}
@@ -103,7 +104,7 @@ export function LineChart({ points, height = 120, area = true, color = "var(--se
 export function Spark({ points, height = 28, color = "var(--series-1)", width }: { points: number[]; height?: number; color?: string; width?: number }) {
   const [ref, measured] = useSize<HTMLDivElement>();
   const w = width ?? measured;
-  useReveal(ref, dataSig(points, w, height), w > 0);
+  useReveal(ref, dataSig(points), w > 0);
   if (points.length < 2) return <div ref={ref} style={{ height }} />;
   const lo = Math.min(...points), hi = Math.max(...points), span = hi - lo || 1;
   const pts = points.map((v, i) => [(i / (points.length - 1)) * (w - 2) + 1, height - 2 - ((v - lo) / span) * (height - 4)] as [number, number]);
@@ -120,7 +121,7 @@ export function Bars({ items, height = 120, onBar, peak, colors = ["var(--positi
 }) {
   const [ref, width] = useSize<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
-  useReveal(ref, dataSig(items.map((i) => [i.a, i.b]), width, height), width > 0);
+  useReveal(ref, dataSig(items.map((i) => [i.a, i.b])), width > 0);
   const max = Math.max(1, ...items.flatMap((i) => [Math.abs(i.a), Math.abs(i.b ?? 0)]));
   const padB = 16, h = height - padB;
   const slot = width / Math.max(1, items.length);
@@ -166,7 +167,7 @@ export function Donut({ slices, selected, onSelect, size = 140, center }: {
   let acc = 0;
   const ref = useRef<HTMLDivElement>(null);
   const [hover, setHover] = useState<string | null>(null);
-  useReveal(ref, dataSig(slices.map((s) => s.value), size), slices.length > 0);
+  useReveal(ref, dataSig(slices.map((s) => s.value)), slices.length > 0);
   return (
     <div ref={ref} style={{ position: "relative", width: size, height: size, flex: "none" }}>
       <svg width={size} height={size} viewBox="0 0 100 100" style={{ transform: "rotate(-90deg)" }} role="img" aria-label="Donut chart">
@@ -196,15 +197,15 @@ export function Donut({ slices, selected, onSelect, size = 140, center }: {
   );
 }
 
-export function Legend({ slices, onSelect, selected, limit }: { slices: { label: string; value: number }[]; onSelect?: (l: string) => void; selected?: string | null; limit?: number }) {
-  const total = slices.reduce((s, x) => s + x.value, 0) || 1;
+export function Legend({ slices, onSelect, selected, limit, total: whole, offset = 0 }: { slices: { label: string; value: number }[]; onSelect?: (l: string) => void; selected?: string | null; limit?: number; total?: number; offset?: number }) {
+  const total = whole || slices.reduce((s, x) => s + x.value, 0) || 1;
   const shown = limit ? slices.slice(0, limit) : slices;
   return (
     <div class="legend" role="list">
       {shown.map((s, i) => (
         <div class="item" key={s.label} role="listitem" onClick={() => onSelect?.(s.label)} style={{ fontWeight: selected === s.label ? 600 : 400 }}>
-          <span class="dot" style={{ background: SERIES[i % SERIES.length] }} />
-          <span class="ell">{s.label}</span>
+          <span class="dot" style={{ background: SERIES[(i + offset) % SERIES.length] }} />
+          <span class="ell tk-name" title={s.label}>{s.label}</span>
           <span class="label right">{Math.round((s.value / total) * 100)}%</span>
           <span class="mono right sec">{money(s.value, { compact: true, decimals: 0 })}</span>
         </div>
@@ -232,10 +233,12 @@ export function Stack({ slices, onSelect }: { slices: { label: string; value: nu
 }
 
 /** A dot-plot of upcoming renewals, dot size by amount (§6.1). */
-export function Timeline({ items, start, days, onPick }: { items: { date: string; name: string; amount: number; id?: string }[]; start: string; days: number; onPick?: (i: number) => void }) {
+export function Timeline({ items, start, days, onPick, height = 96 }: { items: { date: string; name: string; amount: number; id?: string }[]; start: string; days: number; onPick?: (i: number) => void; height?: number }) {
   const [ref, width] = useSize<HTMLDivElement>();
-  useReveal(ref, dataSig(items.map((i) => [i.date, i.amount]), width), width > 0);
-  const height = 96, padB = 16;
+  useReveal(ref, dataSig(items.map((i) => [i.date, i.amount])), width > 0);
+  const padB = 16;
+  // Only as many dates as the width has room for.
+  const steps = width >= 420 ? 4 : width >= 200 ? 2 : 1;
   const t0 = parseDay(start)?.getTime() ?? Date.now();
   const max = Math.max(1, ...items.map((i) => i.amount));
   const byDay = new Map<string, number>();
@@ -244,8 +247,8 @@ export function Timeline({ items, start, days, onPick }: { items: { date: string
       {width > 0 && (
         <svg class="chart" width={width} height={height} role="img" aria-label="Renewal timeline">
           <line class="gl" x1="0" x2={width} y1={height - padB} y2={height - padB} />
-          {[0, 15, 30, 45, 60].filter((d) => d <= days).map((d) => (
-            <text key={d} x={clamp((d / days) * width, 12, width - 12)} y={height - 3} text-anchor="middle">{shortDate(new Date(t0 + d * 86400000).toISOString())}</text>
+          {Array.from({ length: steps + 1 }, (_, i) => (
+            <text key={i} x={(i / steps) * width} y={height - 3} text-anchor={i === 0 ? "start" : i === steps ? "end" : "middle"}>{shortDate(new Date(t0 + (i / steps) * days * 86400000).toISOString())}</text>
           ))}
           {items.map((it, i) => {
             const d = ((parseDay(it.date)?.getTime() ?? t0) - t0) / 86400000;
@@ -283,7 +286,7 @@ export function Bullet({ planned, actual }: { planned: number; actual: number })
 export function Diverging({ items, height = 120, onBar }: { items: { label: string; up: number; down: number; tip?: string }[]; height?: number; onBar?: (i: number) => void }) {
   const [ref, width] = useSize<HTMLDivElement>();
   const [hover, setHover] = useState<number | null>(null);
-  useReveal(ref, dataSig(items.map((i) => [i.up, i.down]), width, height), width > 0);
+  useReveal(ref, dataSig(items.map((i) => [i.up, i.down])), width > 0);
   const padB = 18, h = height - padB, mid = h / 2;
   const max = Math.max(1, ...items.flatMap((i) => [i.up, i.down]));
   const slot = width / Math.max(1, items.length);

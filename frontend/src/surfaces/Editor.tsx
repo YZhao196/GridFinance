@@ -366,7 +366,7 @@ export function PeekPop({ pop }: { pop: Pop }) {
   return (
     <Popout title={title} id={pop.id} width={640} height={520}>
       <PopBody style={{ display: "flex" }}>
-        {err ? <Banner kind="err">{err}</Banner> : data === undefined ? <Busy>Loading</Busy> : data === null ? <Empty>No data</Empty> : <div class="col" style={{ flex: 1, minHeight: 0 }}><TileBody data={data} hook={hook} w={12} h={11} config={{}} peek /></div>}
+        {err ? <Banner kind="err">{err}</Banner> : data === undefined ? <Busy>Loading</Busy> : <div class="tk"><TileBody data={data} hook={hook} box={{ w: 606, h: 420 }} config={{}} /></div>}
       </PopBody>
     </Popout>
   );

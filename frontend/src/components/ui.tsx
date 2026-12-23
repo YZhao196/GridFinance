@@ -177,11 +177,11 @@ export function Menu({ items, at, onClose }: { items: MenuItem[]; at: { x: numbe
           const at2 = enabled.indexOf(hl);
           const next = enabled[(at2 + (e.key === "ArrowDown" ? 1 : -1) + enabled.length) % enabled.length];
           setHl(next);
-          ref.current?.querySelectorAll<HTMLElement>("button")[next]?.focus();
+          ref.current?.querySelector<HTMLElement>(`[data-i="${next}"]`)?.focus();
         }
       }}>
       {items.map((it, i) => it.divider ? <hr key={i} /> : (
-        <button key={i} role="menuitem" disabled={it.disabled} title={it.disabled ? it.reason : undefined} class={i === hl ? "hl" : ""}
+        <button key={i} data-i={i} role="menuitem" disabled={it.disabled} title={it.disabled ? it.reason : undefined} class={i === hl ? "hl" : ""}
           onClick={() => { onClose(); it.onClick?.(); }}>
           <span>{it.label}</span>{it.hint ? <span class="hint">{it.hint}</span> : it.disabled && it.reason ? <span class="hint">{it.reason}</span> : null}
         </button>
@@ -344,15 +344,19 @@ export function CategoryPicker({ options, value, onChange }: { options: string[]
 }
 
 /** Read-only / Ask first / Auto: how much the assistant may change on its own. */
+export const AI_MODES = [
+  { id: "ro", label: "Read-only", writes: false, confirm: false, said: "Read-only: edits only preview" },
+  { id: "ask", label: "Ask first", writes: true, confirm: true, said: "Ask first: edits wait for Apply" },
+  { id: "auto", label: "Auto", writes: true, confirm: false, said: "Auto-apply: edits apply straight away, with Undo" },
+] as const;
+export const aiMode = () => (!boot.value?.ai.writes ? "ro" : boot.value.ai.confirm ? "ask" : "auto");
+export const setAiMode = (m: (typeof AI_MODES)[number]) => run(() => api.patch("/api/settings", { ai_writes: m.writes, ai_confirm: m.confirm }), m.said);
+
 export function ModeSeg() {
-  const ai = boot.value?.ai;
-  const mode = !ai?.writes ? "ro" : ai.confirm ? "ask" : "auto";
-  const set = (writes: boolean, confirm: boolean, message: string) => run(() => api.patch("/api/settings", { ai_writes: writes, ai_confirm: confirm }), message);
+  const mode = aiMode();
   return (
     <div class="seg" role="group" aria-label="What the assistant may change">
-      <button class={mode === "ro" ? "on" : ""} onClick={() => set(false, false, "Read-only: edits only preview")}>Read-only</button>
-      <button class={mode === "ask" ? "on" : ""} onClick={() => set(true, true, "Ask first: edits wait for Apply")}>Ask first</button>
-      <button class={mode === "auto" ? "on" : ""} onClick={() => set(true, false, "Auto-apply: edits apply straight away, with Undo")}>Auto</button>
+      {AI_MODES.map((m) => <button key={m.id} class={mode === m.id ? "on" : ""} onClick={() => setAiMode(m)}>{m.label}</button>)}
     </div>
   );
 }

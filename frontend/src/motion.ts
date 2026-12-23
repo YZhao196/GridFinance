@@ -48,7 +48,8 @@ export function slideIn(el: HTMLElement | null, duration = 240) {
 /** A tile (or any surface) arriving: 240ms scale from 96%. */
 export function popIn(el: HTMLElement | null, duration = 240) {
   if (!el || motionOff()) return;
-  animate(el, { opacity: [0, 1], scale: [0.96, 1], duration, ease: enter });
+  // A leftover transform would make the tile the containing block of its fixed options menu.
+  animate(el, { opacity: [0, 1], scale: [0.96, 1], duration, ease: enter, onComplete: () => el.style.removeProperty("transform") });
 }
 
 /** A tile leaving: 110ms fade and shrink, then `done`. */

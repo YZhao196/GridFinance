@@ -6,7 +6,7 @@ import { Banner, Button, Icon, Popout, PopBody } from "./components/ui";
 import { Spark, useSize } from "./components/charts";
 import { money } from "./format";
 import {
-  GAP, HEADROOM, MARGIN_X, MARGIN_Y, PITCH, canvasHeight, colsFor, compact, hPx, place, wPx, xPx, yPx, type Item, type Push,
+  GAP, HEADROOM, MARGIN_X, MARGIN_Y, PITCH, canvasHeight, clamp2, colsFor, compact, fit, hPx, place, wPx, xPx, yPx, type Item, type Push,
 } from "./grid";
 import { active, anchor, boot, closePop, editing, lens, loadTiles, openPop, popouts, refresh, saveLayout, tileData, toast, type Pop } from "./state";
 import { TileCard } from "./tiles/Tile";
@@ -24,7 +24,22 @@ const dragPush = (d: Drag): Push => {
   return dw > 0 && dw >= dh ? "right" : "down";
 };
 
-const toItems = (ws: Placed[]): Item[] => ws.map((w) => ({ id: w.widget, x: w.x, y: w.y, w: w.w, h: w.h }));
+const limitsOf = (hook: string) => defFor(hook, boot.value?.custom_tiles ?? []);
+/** The layout as shown: every tile inside its size limits. */
+const toItems = (ws: Placed[]): Item[] => fit(ws.map((w) => ({ id: w.widget, x: w.x, y: w.y, w: w.w, h: w.h })), limitsOf);
+/** Widgets with their rects replaced by the given items'. */
+const placedAs = (ws: Placed[], items: Item[]): Placed[] => {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  return ws.map((w) => {
+    const i = byId.get(w.widget);
+    return i ? { ...w, x: i.x, y: i.y, w: i.w, h: i.h } : w;
+  });
+};
+/** A resize stays between the tile's limits; the canvas edge caps it, but never below the minimum. */
+const sized = (hook: string, x: number, w: number, h: number, cols: number) => {
+  const { min, max } = limitsOf(hook);
+  return { w: clamp2(w, min[0], Math.max(min[0], Math.min(max[0], cols - x))), h: clamp2(h, min[1], max[1]) };
+};
 const ARROWS: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 
 export function Canvas() {
@@ -69,13 +84,7 @@ export function Canvas() {
   }, [required, height, viewH]);
 
   const commit = (items: Item[]) => {
-    if (!canvas) return;
-    const byId = new Map(items.map((i) => [i.id, i]));
-    const widgets = canvas.widgets.map((w) => {
-      const i = byId.get(w.widget);
-      return i ? { ...w, x: i.x, y: i.y, w: i.w, h: i.h } : w;
-    });
-    saveLayout(widgets);
+    if (canvas) saveLayout(placedAs(canvas.widgets, items));
   };
 
   /**
@@ -103,12 +112,7 @@ export function Canvas() {
       if (dir === "move") {
         return { id, x: Math.max(0, Math.min(cols - orig.w, orig.x + dc)), y: Math.max(0, orig.y + dr), w: orig.w, h: orig.h };
       }
-      // No per-tile thresholds: one dot is the only floor, the canvas edge the only cap.
-      return {
-        id, x: orig.x, y: orig.y,
-        w: Math.max(1, Math.min(cols - orig.x, orig.w + dc)),
-        h: Math.max(1, orig.h + dr),
-      };
+      return { id, x: orig.x, y: orig.y, ...sized(id, orig.x, orig.w + dc, orig.h + dr, cols) };
     };
 
     const push = () => setDrag({ id, dir, orig, now: compute() });
@@ -176,8 +180,7 @@ export function Canvas() {
     const it = stored.find((i) => i.id === id)!;
     const d = ARROWS[e.key];
     if (e.shiftKey) {
-      const w = Math.max(1, Math.min(cols - it.x, it.w + d[0]));
-      const h = Math.max(1, it.h + d[1]);
+      const { w, h } = sized(id, it.x, it.w + d[0], it.h + d[1], cols);
       if (w === it.w && h === it.h) return;
       commit(place(stored, id, { x: it.x, y: it.y, w, h }, d[0] > 0 ? "right" : "down", cols));
       return;
@@ -190,8 +193,7 @@ export function Canvas() {
     if (!canvas) return;
     const go = () => {
       const rest = toItems(canvas.widgets).filter((i) => i.id !== id);
-      const byId = new Map(compact(rest).map((i) => [i.id, i]));
-      saveLayout(canvas.widgets.filter((w) => w.widget !== id).map((w) => ({ ...w, ...byId.get(w.widget)! })));
+      saveLayout(placedAs(canvas.widgets.filter((w) => w.widget !== id), compact(rest)));
     };
     // The mockup fades a removed tile before the layout closes the gap.
     fadeOut(document.querySelector(`[data-tile="${id}"]`) as HTMLElement | null, go);
@@ -269,9 +271,10 @@ export function addTile(def: TileDef) {
   if (!c) return;
   if (c.widgets.some((w) => w.widget === def.hook)) return;
   // The mockup places a new widget at the bottom of the canvas, not in the first gap.
-  const y = c.widgets.reduce((m, w) => Math.max(m, w.y + w.h), 0);
+  const items = toItems(c.widgets);
+  const y = items.reduce((m, w) => Math.max(m, w.y + w.h), 0);
   // loadTiles: a placed tile has no data until it is asked for, so it would spin until the next refresh.
-  saveLayout([...c.widgets, { widget: def.hook, x: 0, y, w: def.size[0], h: def.size[1], config: {} }]).then(loadTiles);
+  saveLayout([...placedAs(c.widgets, items), { widget: def.hook, x: 0, y, w: def.size[0], h: def.size[1], config: {} }]).then(loadTiles);
   toast(`${def.name} added at the bottom`);
   // The new tile scales in and is brought into view, as in the mockup.
   setTimeout(() => {
