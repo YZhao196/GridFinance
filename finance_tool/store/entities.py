@@ -336,12 +336,43 @@ class ChatMessage:
     # the UI can show or hide it without altering the reply.
     thinking: str = ""
     created_at: datetime | None = None
+    # Ids of the files attached to a user message.
+    files: list[str] = field(default_factory=list)
+    # Written while the conversation held a file or quoted a document: changes still wait,
+    # even once the message that brought it in has been deleted.
+    tainted: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return encode(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "ChatMessage":
+        return decode_dataclass(cls, data)
+
+
+@dataclass
+class StoredFile:
+    """A file the user attached or keeps. The bytes are in ``data/files``, not the store."""
+
+    id: str
+    name: str = ""
+    path: str = ""                 # relative to data/files
+    mime: str = ""
+    size: int = 0
+    sha256: str = ""
+    kept: bool = False             # in the Documents archive, not only attached to a chat
+    category: str = ""
+    doc_date: date | None = None
+    expires: date | None = None
+    note: str = ""
+    added_at: datetime | None = None
+    deleted_at: datetime | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return encode(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "StoredFile":
         return decode_dataclass(cls, data)
 
 
@@ -494,6 +525,7 @@ class StoreDocument:
     audit: list[AuditEntry] = field(default_factory=list)
     custom_tiles: list[CustomTile] = field(default_factory=list)
     proposals: list[Proposal] = field(default_factory=list)
+    files: list[StoredFile] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return encode(self)

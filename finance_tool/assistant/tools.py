@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from finance_tool.assistant.context import (
     finance_context,
@@ -28,13 +28,17 @@ from finance_tool.hooks.types import HookContext
 from finance_tool.llm.base import ToolSpec
 from finance_tool import query as sqlquery
 from finance_tool import tiles as custom_tiles
-from finance_tool.store.entities import EXPENSE, CustomTile, Item, Note, Proposal, Rule
+from finance_tool.store import documents
+from finance_tool.store.entities import EXPENSE, CustomTile, Goal, Item, Note, Proposal, Rule
 from finance_tool.store.store import Store, StoreError, new_id
 from finance_tool.words import plural
 
 WRITE_TOOLS = {"set_category", "create_rule", "add_note", "append_to_profile",
                "write_summaries", "create_note", "append_to_note", "add_expense",
-               "create_custom_tile", "settle_bill"}
+               "create_custom_tile", "settle_bill", "save_goal", "update_bill",
+               "save_document"}
+MAX_AMOUNT = 1e12
+SETTLE_ACTIONS = {"paid", "unpaid", "reschedule", "skip", "unskip"}
 # Every tool that executes SQL over the ledger. They share one provider capability: if a
 # remote provider may not run `query_sql`, it may not run any of these either.
 SQL_TOOLS = {"query_sql", "create_custom_tile", "run_custom_tile"}
@@ -181,6 +185,23 @@ TOOL_SPECS: list[ToolSpec] = [
              {"type": "object", "properties": {}, "additionalProperties": False}),
     ToolSpec("read_profile", "Read the user's life/finance profile notes.",
              {"type": "object", "properties": {}, "additionalProperties": False}),
+    ToolSpec("list_documents",
+             "Documents the user keeps: name, category, date, expiry and note. Not their "
+             "contents; you only read files attached to the conversation.",
+             {"type": "object", "properties": {
+                 "category": {"type": "string"}, "query": {"type": "string"}},
+              "additionalProperties": False}),
+    ToolSpec("save_document",
+             "Keep an attached file in Documents, or update a kept one: name, category "
+             "(Tax, Insurance, Receipts, Statements, Contracts, Identity, Warranty or "
+             "Other), date, expiry date and note. Only what you give changes.",
+             {"type": "object", "properties": {
+                 "file_id": {"type": "string"}, "name": {"type": "string"},
+                 "category": {"type": "string", "enum": list(documents.CATEGORIES)},
+                 "date": {"type": "string", "description": "YYYY-MM-DD, as on the document"},
+                 "expires": {"type": "string", "description": "YYYY-MM-DD renewal or expiry"},
+                 "note": {"type": "string"}},
+              "required": ["file_id"], "additionalProperties": False}),
     ToolSpec("append_to_profile",
              "Append a durable fact about the user's finances to their profile.",
              {"type": "object", "properties": {"text": {"type": "string"}},
@@ -272,6 +293,25 @@ TOOL_SPECS: list[ToolSpec] = [
                  "transaction_id": {"type": "string",
                                     "description": "The bank row that settled it, if any"}},
               "required": ["item_id", "date"], "additionalProperties": False}),
+    ToolSpec("save_goal",
+             "Create a savings goal, or update the goal with the same name: its target "
+             "or the amount saved so far.",
+             {"type": "object", "properties": {
+                 "name": {"type": "string"},
+                 "target": {"type": "number"},
+                 "saved": {"type": "number"}},
+              "required": ["name"], "additionalProperties": False}),
+    ToolSpec("update_bill",
+             "Change one plan item: its amount (a price change), its name, or the last "
+             "date it applies (to stop a subscription). A new amount applies from the "
+             "next unpaid due date; earlier and paid ones keep the old amount. Get "
+             "item_id from upcoming_expenses or late_payments.",
+             {"type": "object", "properties": {
+                 "item_id": {"type": "string"},
+                 "amount": {"type": "number", "description": "New positive amount"},
+                 "name": {"type": "string"},
+                 "end": {"type": "string", "description": "Last date, YYYY-MM-DD"}},
+              "required": ["item_id"], "additionalProperties": False}),
     ToolSpec("list_audit",
              "Recent changes made by the user, the assistant or MCP, newest first.",
              {"type": "object", "properties": {"limit": {"type": "integer"}},
@@ -323,8 +363,8 @@ def _expense_problem(args: dict) -> str | None:
     if not str(args.get("name") or "").strip():
         return "a name is required"
     try:
-        amount = float(args.get("amount"))
-    except (TypeError, ValueError):
+        amount = round(float(args.get("amount")), 2)
+    except (TypeError, ValueError, OverflowError):
         return "amount must be a number"
     if not math.isfinite(amount):
         return "amount must be a number"
@@ -336,7 +376,105 @@ def _expense_problem(args: dict) -> str | None:
     return None
 
 
-def _write_problem(store: Store, name: str, args: dict) -> str | None:
+def _goal_name(name) -> str:
+    return " ".join(str(name or "").split())
+
+
+def _find_goal(store, name) -> Goal | None:
+    """The goal a name means. Also used to word the approval line, so the two agree."""
+    wanted = _goal_name(name).casefold()
+    return next((g for g in store.doc.goals if _goal_name(g.name).casefold() == wanted), None)
+
+
+def _amount_ok(value, *, zero: bool) -> bool:
+    try:
+        number = round(float(value), 2)     # what will actually be stored
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return (0 <= number if zero else 0 < number) and number <= MAX_AMOUNT
+
+
+def _goal_problem(store: Store, args: dict) -> str | None:
+    if not str(args.get("name") or "").strip():
+        return "a name is required"
+    given = [key for key in ("target", "saved") if args.get(key) is not None]
+    for key in given:
+        if not _amount_ok(args[key], zero=key == "saved"):
+            return f"{key} must be a sensible amount"
+    if _find_goal(store, args["name"]) is None:
+        return None if "target" in given else "a new goal needs a target"
+    return None if given else "give a target or the amount saved"
+
+
+def _price_from(item: Item, today: date) -> date | None:
+    """The first payment a new price applies to: not yet due and not already paid."""
+    return rec.next_occurrence(item, max([today - timedelta(days=1), *item.paid]))
+
+
+def _split_date(item: Item, today: date) -> date | None:
+    """Where a new price takes over, when earlier payments must keep the old one."""
+    if item.start is None or rec.recurrence_kind(item) == rec.ONCE:
+        return None
+    due = _price_from(item, today)
+    if due is None or due <= rec.next_occurrence(item, item.start, inclusive=True):
+        return None
+    return due
+
+
+def _counted_end(item: Item) -> date | None:
+    """The last date of a COUNT-limited series, which a split would otherwise forget."""
+    if "COUNT=" not in str((item.recurrence or {}).get("rrule") or "").upper():
+        return None
+    dates = rec.occurrence_dates(item, item.start, item.start + timedelta(days=365 * 40))
+    return dates[-1] if dates else None
+
+
+def _bill_problem(store: Store, args: dict, today: date) -> str | None:
+    item = store.get("items", str(args.get("item_id") or ""))
+    if item is None:
+        return f"no plan item {args.get('item_id')!r}"
+    if item.type != EXPENSE or not led.is_leaf(store.doc.items, item):
+        return "that is not a single bill"
+    if args.get("amount") is None and not args.get("name") and not args.get("end"):
+        return "nothing to change"
+    if args.get("amount") is not None and not _amount_ok(args["amount"], zero=False):
+        return "amount must be greater than zero"
+    if args.get("name") and not str(args["name"]).strip():
+        return "a name is required"
+    end = None
+    if args.get("end"):
+        try:
+            end = date.fromisoformat(str(args["end"]))
+        except ValueError:
+            return f"{args['end']!r} is not an ISO date"
+        if item.start and end < item.start:
+            return "the last date is before the bill starts"
+        if any(day > end for day in item.paid):
+            return "payments are recorded after that date"
+    if args.get("amount") is not None and rec.recurrence_kind(item) != rec.ONCE:
+        due = _price_from(item, today)
+        if due is None or (end is not None and end < due):
+            return "no payment is left for a new price to apply to"
+    return None
+
+
+def _document_problem(store: Store, args: dict) -> str | None:
+    record = store.get("files", str(args.get("file_id") or ""))
+    if record is None or record.deleted_at is not None:
+        return f"no file {args.get('file_id')!r}"
+    category = args.get("category")
+    if category and category not in documents.CATEGORIES:
+        return f"unknown category {category!r}; use one of {', '.join(documents.CATEGORIES)}"
+    for key in ("date", "expires"):
+        if args.get(key):
+            try:
+                date.fromisoformat(str(args[key]))
+            except ValueError:
+                return f"{args[key]!r} is not an ISO date"
+    return None
+
+
+def _write_problem(store: Store, name: str, args: dict, today: date) -> str | None:
     """The error a write would hit on its target or arguments, found before it is queued."""
     view = store.view()
     txn_id = str(args.get("transaction_id") or "")
@@ -358,6 +496,12 @@ def _write_problem(store: Store, name: str, args: dict) -> str | None:
             return "that regex is too complex or unsafe to run"
     if name == "add_expense":
         return _expense_problem(args)
+    if name == "save_goal":
+        return _goal_problem(store, args)
+    if name == "update_bill":
+        return _bill_problem(store, args, today)
+    if name == "save_document":
+        return _document_problem(store, args)
     if name == "append_to_note":
         if not any(n.id == str(args.get("note_id") or "") for n in store.doc.notes):
             return f"no note {args.get('note_id')!r}"
@@ -365,8 +509,12 @@ def _write_problem(store: Store, name: str, args: dict) -> str | None:
             return "nothing to append"
     if name == "append_to_profile" and not str(args.get("text") or "").strip():
         return "nothing to append"
-    if name == "settle_bill" and store.get("items", str(args.get("item_id") or "")) is None:
-        return f"no plan item {args.get('item_id')!r}"
+    if name == "settle_bill":
+        if store.get("items", str(args.get("item_id") or "")) is None:
+            return f"no plan item {args.get('item_id')!r}"
+        action = str(args.get("action") or "paid").strip().lower()
+        if action not in SETTLE_ACTIONS:
+            return f"unknown action {action!r}"
     if name == "create_custom_tile" and not (str(args.get("title") or "").strip()
                                              and str(args.get("sql") or "").strip()):
         return "a title and a SELECT are required"
@@ -375,7 +523,8 @@ def _write_problem(store: Store, name: str, args: dict) -> str | None:
 
 def execute_tool(store: Store, name: str, args: dict | None, *,
                  today: date, now: datetime | None = None, actor: str = "ai",
-                 approved: bool = False, can_query_sql: bool = True) -> str:
+                 approved: bool = False, can_query_sql: bool = True,
+                 after_file: bool = False) -> str:
     args = {} if args is None else args
     if not isinstance(args, dict):
         return _json({"error": "the tool arguments must be an object"})
@@ -391,9 +540,16 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
                                "edits' in Settings to let it categorise or annotate."})
     if name in WRITE_TOOLS:
         # Never queue a change that cannot apply: reject it up front, as Auto mode would.
-        problem = _write_problem(store, name, args)
+        problem = _write_problem(store, name, args, today)
         if problem:
             return _json({"error": problem})
+    if name in WRITE_TOOLS and after_file and not approved:
+        # So can an attached file: while the conversation holds one, every write waits.
+        entry = propose(store, name, args, now=now)
+        return _json({"pending_approval": True, "action_id": entry.id,
+                      "message": "A file is attached to this conversation, so the change is "
+                                 "waiting for the user to approve it. Tell them what you "
+                                 "proposed; do not retry."})
     if name in WRITE_TOOLS and _write_is_untrusted(store, name, args):
         # Imported statement text can smuggle an instruction into the model. A write it
         # could have triggered always waits for a person, even in Auto mode.
@@ -533,6 +689,95 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             return _json({"ok": True, "item_id": item.id, "name": title,
                           "amount": amount})
 
+        if name == "save_goal":
+            problem = _goal_problem(store, args)
+            if problem:
+                return _json({"error": problem})
+            goal = _find_goal(store, args["name"])
+            if goal is None:
+                goal = Goal(id=new_id("goals"), name=_goal_name(args["name"]))
+                store.doc.goals.append(goal)
+            for key in ("target", "saved"):
+                if args.get(key) is not None:
+                    setattr(goal, key, round(float(args[key]), 2))
+            store.version += 1
+            auditlog.record(store, actor, "save_goal", target=goal.id,
+                            detail=f"{goal.name}: {goal.saved:.2f} of {goal.target:.2f}",
+                            now=moment)
+            return _json({"ok": True, "goal_id": goal.id, "name": goal.name,
+                          "target": goal.target, "saved": goal.saved})
+
+        if name == "update_bill":
+            problem = _bill_problem(store, args, today)
+            if problem:
+                return _json({"error": problem})
+            item = store.get("items", str(args["item_id"]))
+            changed = []
+            if args.get("name"):
+                item.name = str(args["name"]).strip()
+                changed.append(f"name {item.name}")
+            if args.get("amount") is not None:
+                amount = round(float(args["amount"]), 2)
+                due = _split_date(item, today)
+                if due is not None:
+                    # Payments already due keep the old price: the series splits here.
+                    last = _counted_end(item)
+                    history, item = store.split_series_from(item.id, due)
+                    # The live half keeps the id, so later changes, goals and tiles
+                    # still find the bill.
+                    history.id, item.id = item.id, history.id
+                    item.end = item.end or last
+                    for goal in store.doc.goals:
+                        if item.id in goal.linked_def_ids:
+                            goal.linked_def_ids.append(history.id)
+                    changed.append(f"from {due.isoformat()}")
+                item.amount = amount
+                changed.append(f"amount {item.amount:.2f}")
+            if args.get("end"):
+                item.end = date.fromisoformat(str(args["end"]))
+                changed.append(f"ends {item.end.isoformat()}")
+            store.version += 1
+            auditlog.record(store, actor, "update_bill", target=item.id,
+                            detail=", ".join(changed), now=moment)
+            return _json({"ok": True, "item_id": item.id, "name": item.name,
+                          "amount": item.amount})
+
+        if name == "list_documents":
+            category = str(args.get("category") or "").strip().casefold()
+            query = str(args.get("query") or "").strip().casefold()
+            found = [r for r in view.files
+                     if r.kept and r.deleted_at is None
+                     and (not category or r.category.casefold() == category)
+                     and query in f"{r.name} {r.note}".casefold()]
+            found.sort(key=lambda r: (r.added_at or datetime.min, r.id), reverse=True)
+            return _json({"total": len(found), "items": [{
+                "file_id": r.id, "name": sanitise_untrusted(r.name), "category": r.category,
+                "date": r.doc_date, "expires": r.expires,
+                "days_left": (r.expires - today).days if r.expires else None,
+                "note": sanitise_untrusted(r.note)} for r in found[:100]]})
+
+        if name == "save_document":
+            problem = _document_problem(store, args)
+            if problem:
+                return _json({"error": problem})
+            record = store.get("files", str(args["file_id"]))
+            title = " ".join(str(args.get("name") or "").split())[:120]
+            if title:
+                record.name = title
+            record.category = args.get("category") or record.category or "Other"
+            if args.get("date"):
+                record.doc_date = date.fromisoformat(str(args["date"]))
+            if args.get("expires"):
+                record.expires = date.fromisoformat(str(args["expires"]))
+            if args.get("note") is not None:
+                record.note = str(args["note"])[:2000]
+            record.kept = True
+            store.update("files", record)
+            auditlog.record(store, actor, "save_document", target=record.id,
+                            detail=record.category, now=moment)
+            return _json({"ok": True, "file_id": record.id, "name": record.name,
+                          "category": record.category, "expires": record.expires})
+
         if name == "late_payments":
             days = max(1, min(int(args.get("days") or 30), 365))
             limit = max(1, min(int(args.get("limit") or 20), 100))
@@ -578,7 +823,7 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
                 return _json({"error": f"{occ.isoformat()} is not an occurrence of "
                                        f"{item.name or item.id}"})
             action = str(args.get("action") or "paid").strip().lower()
-            if action not in {"paid", "unpaid", "reschedule", "skip", "unskip"}:
+            if action not in SETTLE_ACTIONS:
                 return _json({"error": f"unknown action {action!r}"})
             transaction_id = str(args.get("transaction_id") or "").strip()
             if transaction_id and view.transaction(transaction_id) is None:
@@ -784,12 +1029,15 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
             if target is None:
                 return _json({"error": "this store has no data directory for a profile"})
             path = exports.ensure_profile(target)
+            # An edit made outside the app stays unapproved: appending must not vouch for it.
+            external = profile_is_external(store, path.read_text(encoding="utf-8"))
             with path.open("a", encoding="utf-8") as handle:
                 handle.write(f"\n- {text}\n")
             # This is the app's own write, so record the hash of exactly what is now on
             # disk. Otherwise the next read treats the profile as an external change and
             # the assistant silently stops using it.
-            store.settings.profile_hash = profile_digest(path.read_text(encoding="utf-8"))
+            if not external:
+                store.settings.profile_hash = profile_digest(path.read_text(encoding="utf-8"))
             store.version += 1
             auditlog.record(store, actor, "append_to_profile", target=str(path),
                             detail="profile updated", now=moment)

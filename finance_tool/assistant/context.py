@@ -10,6 +10,7 @@ from finance_tool.engine import analytics as an
 from finance_tool.engine import categorise as cat
 from finance_tool.engine import detect as det
 from finance_tool.engine import exports
+from finance_tool.engine import ledger as led
 from finance_tool.engine import periods as per
 from finance_tool.engine import review
 from finance_tool.store.store import Store, StoreView
@@ -117,3 +118,24 @@ def finance_context(view: StoreView, *, today: date) -> str:
     lines.append(f"Uncategorised transactions: {uncategorised}; open review questions: {queued}")
     lines.append(f"Categories in use: {', '.join(cat.categories_in_use(view)) or 'none'}")
     return "\n".join(lines)
+
+
+def overview(view: StoreView, *, today: date) -> dict:
+    """The few figures worth seeing beside the chat, and how much ledger there is."""
+    start = per.month_start(today)
+    spent = sum(value for _, value in an.spend_by_category(view, (start, today)))
+    before = sum(value for _, value in an.spend_by_category(
+        view, (per.add_months(start, -1), per.add_months(today, -1))))
+    due = led.due_soon_bills(view, today, days=7)
+    late = led.overdue_bills(view, today)
+    dates = [txn.date for txn in view.transactions if txn.date]
+    return {
+        "net_worth": an.net_worth(view),
+        "spent": spent, "spent_before": before,
+        "due": {"count": len(due), "total": sum(o.amount for o in due)},
+        "overdue": {"count": len(late), "total": sum(o.amount for o in late)},
+        "uncategorised": len(cat.uncategorised(list(view.transactions))),
+        "accounts": len(view.accounts),
+        "transactions": len(view.transactions),
+        "since": min(dates).isoformat() if dates else None,
+    }

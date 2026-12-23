@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- **File attachments.** Attach PDFs, images and text files to a chat message by button, drop or
+  paste, or pick a kept document. While a conversation holds a file, or has read a document's
+  name or note, every change the assistant wants to make waits for your approval, even in Auto
+  mode.
+- **Documents page.** Keep tax papers, insurance, receipts and warranties, with a category, a
+  note and an expiry date that shows under Notifications a month ahead. Deleted files stay in a
+  bin for 30 days. Two more tools: `list_documents` and `save_document`. The store schema is now
+  version 7.
+- **Assistant redesign.** The AI chat tile and drawer are one component with Chat, Tasks,
+  Changes and Tools tabs, an At a glance column, live steps in plain words, and a Stop that
+  ends the run on the server. Changes made in Auto mode can now be undone, waiting changes
+  say what they will do, and two tools were added: `save_goal` and `update_bill`.
+- **Assistant fixes.** A provider error after the assistant has made changes keeps the
+  record instead of inviting a resend that would repeat them; profile additions can be
+  undone, and no longer approve edits made to the
+  profile outside the app; up to 200 changes are kept for undo (was 20); and a remote Ollama server no
+  longer counts as this computer, so it needs the SQL opt-in like other remote providers.
+
 ## 0.4.0 — 2026-12-19
 
 Highlights: a QA sweep that reproduced 76 defects and fixed most of them, a stalled AI provider or feed can

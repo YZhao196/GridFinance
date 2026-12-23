@@ -21,6 +21,7 @@ import mimetypes
 import os
 import re
 import secrets as _secrets
+import subprocess
 import sys
 import threading
 import time
@@ -42,6 +43,8 @@ from finance_tool import query as sqlquery
 from finance_tool import update_check as updates
 from finance_tool import tiles as customtiles
 from finance_tool.assistant import chat
+from finance_tool.assistant.context import overview as ai_overview
+from finance_tool.assistant.describe import describe
 from finance_tool.assistant.tools import TOOL_SPECS, WRITE_TOOLS, execute_tool
 from finance_tool.engine import audit as auditlog
 from finance_tool.engine import categories as cats
@@ -61,6 +64,7 @@ from finance_tool.llm import factory
 from finance_tool.llm.base import LLMError
 from finance_tool.store import codec
 from finance_tool.store import db as dbm
+from finance_tool.store import documents
 from finance_tool.engine import recurrence as recur
 from finance_tool.engine.recurrence import OVERRIDABLE
 from finance_tool.engine.rrule import parse_rrule
@@ -94,6 +98,41 @@ APP_CSP = (
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL",
                    *(f"COM{i}" for i in range(1, 10)),
                    *(f"LPT{i}" for i in range(1, 10))}
+
+
+def _open_with_os(path: Path) -> None:
+    """Hand a file to the user's own program for it. Callers pass allow-listed types only."""
+    if sys.platform == "win32":
+        os.startfile(path)                       # noqa: S606 - no shell, a vetted path
+    else:
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
+
+
+def _file_date(value: object) -> date | None:
+    if value in (None, ""):
+        return None
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        raise ApiError(400, f"{value!r} is not a date") from None
+
+
+def _decode_uploads(value: object) -> list[tuple[str, bytes]]:
+    """``[{name, data: base64}]`` as (safe name, bytes), refused as a whole if any is bad."""
+    if not isinstance(value, list) or not all(isinstance(entry, dict) for entry in value):
+        raise ApiError(400, "files must be a list")
+    out = []
+    for entry in value:
+        name = _safe_upload_name(entry.get("name"))
+        try:
+            data = base64.b64decode(entry.get("data") or "", validate=True)
+            documents.check(name, data)
+        except documents.DocumentError as exc:
+            raise ApiError(400, str(exc)) from None
+        except (ValueError, TypeError):
+            raise ApiError(400, f"{name} did not arrive intact") from None
+        out.append((name, data))
+    return out
 
 
 def _safe_upload_name(value: object) -> str:
@@ -301,10 +340,10 @@ def _override_value(name: str, value: Any) -> Any:
 
 MAX_GOAL_TARGET = 1e12
 UNDO_SECONDS = 86400     # how long an approved AI change can still be undone
-UNDO_KEEP = 20           # how many undo records are kept
+UNDO_KEEP = 200          # how many undo records are kept
 UNDO_META = "ai_undo"    # the meta-table key the undo records are saved under
 _UNDO_COLLECTIONS = ("items", "accounts", "transactions", "rules", "goals", "tracker",
-                     "people", "reviews", "notes", "custom_tiles")
+                     "people", "reviews", "notes", "custom_tiles", "files")
 
 
 def _undo_rows(store) -> dict:
@@ -321,7 +360,8 @@ def _undo_diff(before: dict, after: dict) -> list[dict]:
         if old is None:
             out.append({"c": c, "id": i, "op": "created", "after": row})
         elif old != row:
-            keys = [k for k in row if row[k] != old.get(k)]
+            # A document is one thing: undo must not unfile it after you have worked on it.
+            keys = list(row) if c == "files" else [k for k in row if row[k] != old.get(k)]
             out.append({"c": c, "id": i, "op": "changed",
                         "before": {k: old.get(k) for k in keys},
                         "after": {k: row[k] for k in keys}})
@@ -395,9 +435,12 @@ class WebApp:
         self._layout_lock = threading.RLock()
         # One slow network job of each kind at a time; they run off the store thread.
         self._chat_lock = threading.Lock()
+        self._chat_stops: set[threading.Event] = set()   # one per chat request in flight
         self._classify_lock = threading.Lock()
         self._sync_lock = threading.Lock()
         self._seed()
+        if not self.store.read_only and self.store.data_dir is not None:
+            documents.purge(self.store, datetime.now())
 
     # ------------------------------------------------------------------ plumbing
 
@@ -505,7 +548,9 @@ class WebApp:
             "custom_tiles": [_jsonable(t) for t in store.doc.custom_tiles],
             "ai": {**status, "writes": store.settings.ai_writes,
                    "confirm": store.settings.ai_confirm,
-                   "proposals": [_jsonable(p) for p in store.doc.proposals]},
+                   "proposals": [_jsonable(p) | {"summary": describe(view, p.tool, p.args,
+                                                                     old_word="now")}
+                                 for p in store.doc.proposals]},
             "secrets": sources,
             "secrets_broken": sorted(secrets.broken),
             "secrets_plain": sorted(secrets.plaintext),
@@ -1658,31 +1703,123 @@ class WebApp:
         messages = self.store.doc.messages
         visible = [m for m in messages if m.role in {"user", "assistant", "tool"}]
         tail = visible[-limit:]
+        view = self.store.view()
+
+        def attached(ids):
+            out = []
+            for file_id in ids or []:
+                record = view.file(file_id)
+                out.append({"id": file_id,
+                            "name": record.name if record else "removed file",
+                            "size": record.size if record else 0,
+                            "kept": bool(record and record.kept and record.deleted_at is None),
+                            "available": bool(record and record.deleted_at is None
+                                              and documents.path_of(self.store, record))})
+            return out
+
+        def calls(m):
+            if m.role != "assistant":
+                return _jsonable(m.tool_calls)
+            return [_jsonable(c) | {"label": describe(view, c.get("name", ""), c.get("arguments"))}
+                    for c in m.tool_calls]
+
         return {"total": len(visible), "messages": [
             {"id": m.id, "role": m.role, "content": m.content, "thinking": m.thinking,
-             "tool_calls": _jsonable(m.tool_calls),
+             "tool_calls": calls(m), "files": attached(m.files),
              "at": m.created_at.isoformat() if m.created_at else None} for m in tail]}
 
     def chat_send(self, body: dict) -> dict:
         message = str(body.get("message") or "").strip()
-        if not message:
+        uploads = _decode_uploads(body.get("files") or [])
+        known = body.get("file_ids") or []
+        if not isinstance(known, list):
+            raise ApiError(400, "file_ids must be a list")
+        known = [str(i) for i in known]
+        if not message and not uploads and not known:
             raise ApiError(400, "A message is required.")
+        if len(uploads) + len(known) > chat.MAX_FILES:
+            raise ApiError(400, f"Attach at most {chat.MAX_FILES} files to a message.")
+        if sum(len(data) for _, data in uploads) > chat.MAX_ATTACHED:
+            raise ApiError(400, "Those files are too large to send together (20 MB at most).")
         # Request thread: the model's reply is awaited here, and only each step that touches
         # the ledger (reading it, running a tool, saving) goes to the store thread.
-        with self._chat_lock:
-            store = self.store
-            run = lambda fn: self._on_store(fn, store)  # noqa: E731
-            provider = run(self._provider)
-            try:
-                chat.send(store, message, provider=provider, today=self.today(),
-                          save=True, context=str(body.get("context") or ""), on_store=run)
-            except LLMError as exc:
-                raise ApiError(502, str(exc)) from exc
-            return run(lambda: self.chat_history({"limit": "60"}))
+        stop = threading.Event()
+        self._chat_stops.add(stop)
+        try:
+            with self._chat_lock:
+                store = self.store
+                run = lambda fn: self._on_store(fn, store)  # noqa: E731
+                provider = run(self._provider)
+
+                def around_write(tool, call_id, args, act):
+                    before, profile = _undo_rows(store), self._profile_state()
+                    label = describe(store.view(), tool, args, old_word="was")
+                    result = act()
+                    self._record_undo(tool, label, before, profile, call_id)
+                    return result
+
+                def attach():
+                    for file_id in known:
+                        record = store.view().file(file_id)
+                        if record is None or record.deleted_at is not None:
+                            raise ApiError(404, "an attached file is no longer available")
+                    if not uploads:
+                        return known
+                    if store.read_only:
+                        raise ApiError(409, "Another window has the store open, so files "
+                                            "cannot be saved from this one.")
+                    with documents.adding(store):
+                        added = [documents.add(store, name, data, kept=False,
+                                               now=datetime.now()).id for name, data in uploads]
+                        store.save()
+                    return list(dict.fromkeys(known + added))
+
+                ids = run(attach)
+                try:
+                    chat.send(store, message or "Please look at the attached file.",
+                              files=ids, provider=provider, today=self.today(),
+                              save=True, context=str(body.get("context") or ""),
+                              on_store=run, should_stop=stop.is_set,
+                              around_write=around_write)
+                except LLMError as exc:
+                    raise ApiError(502, str(exc)) from exc
+                return run(lambda: self.chat_history({"limit": "60"}))
+        finally:
+            self._chat_stops.discard(stop)
+
+    def chat_stop(self) -> dict:
+        for event in list(self._chat_stops):
+            event.set()
+        return {"ok": True}
+
+    def ai_overview(self) -> dict:
+        store = self.store
+        status = factory.provider_status(store, self.secrets())
+        profile = (self.data_dir / "profile.md")
+        text = profile.read_text(encoding="utf-8", errors="replace") if profile.exists() else ""
+        return ai_overview(store.view(), today=self.today()) | {
+            "local": chat.is_local(status.get("provider", ""), store.settings.ai_base_url or ""),
+            "profile": bool(text.strip()) and text.strip() != exports.PROFILE_TEMPLATE.strip()
+            and not chat.profile_is_external(store, text),
+        }
+
+    def ai_changes(self) -> dict:
+        now = time.time()
+        return {"changes": [
+            {"id": r["id"], "tool": r["tool"], "label": r.get("label") or r["tool"].replace("_", " "),
+             "at": r.get("at"), "call_id": r.get("call_id", "")}
+            for r in reversed(self._undo_records()) if r["expires"] > now]}
 
     def chat_clear(self) -> dict:
         count = chat.clear(self.store)
-        self._commit("clear_chat", "", plural(count, "message"))
+
+        def commit():
+            self._commit("clear_chat", "", plural(count, "message"))
+
+        if not self.store.read_only and self.store.data_dir is not None:
+            documents.purge(self.store, datetime.now(), save=commit)
+        else:
+            commit()
         return {"cleared": count}
 
     def chat_delete(self, message_id: str) -> dict:
@@ -1704,6 +1841,87 @@ class WebApp:
         self.store.save()
         return self.chat_history({"limit": "60"})
 
+    # ------------------------------------------------------------------ documents
+
+    def _file_row(self, record) -> dict:
+        row = _jsonable(record)
+        row.pop("path", None)
+        row.pop("sha256", None)
+        row["available"] = documents.path_of(self.store, record) is not None
+        row["days_left"] = (record.expires - self.today()).days if record.expires else None
+        return row
+
+    def _file(self, file_id: str):
+        record = self.store.view().file(file_id)
+        if record is None:
+            raise ApiError(404, "that file is no longer here")
+        return record
+
+    def files_list(self) -> dict:
+        kept = sorted((r for r in self.store.doc.files if r.kept),
+                      key=lambda r: (r.added_at or datetime.min, r.id), reverse=True)
+        return {"files": [self._file_row(r) for r in kept],
+                "categories": list(documents.CATEGORIES),
+                "max_bytes": documents.MAX_BYTES}
+
+    def files_add(self, body: dict) -> dict:
+        [(name, data)] = _decode_uploads([body])
+        if self.store.read_only:
+            raise ApiError(409, "Another window has the store open, so files cannot be saved "
+                                "from this one.")
+        before = {r.id for r in self.store.doc.files if r.kept}
+        with documents.adding(self.store):
+            record = documents.add(self.store, name, data, kept=True, now=datetime.now())
+            self._commit("add_document", record.id, record.name)
+        return self._file_row(record) | {"duplicate": record.id in before}
+
+    def files_patch(self, file_id: str, body: dict) -> dict:
+        record = self._file(file_id)
+        new: dict = {}                      # checked in full before anything is changed
+        if "name" in body:
+            new["name"] = " ".join(str(body["name"] or "").split())[:120]
+            if not new["name"]:
+                raise ApiError(400, "a name is required")
+        if "category" in body:
+            new["category"] = str(body["category"] or "")
+            if new["category"] and new["category"] not in documents.CATEGORIES:
+                raise ApiError(400, "unknown category")
+        if "date" in body:
+            new["doc_date"] = _file_date(body["date"])
+        if "expires" in body:
+            new["expires"] = _file_date(body["expires"])
+        if "note" in body:
+            new["note"] = str(body["note"] or "")[:2000]
+        if "kept" in body:
+            new["kept"] = bool(body["kept"])
+        if "deleted" in body:
+            new["deleted_at"] = datetime.now() if body["deleted"] else None
+        for key, value in new.items():
+            setattr(record, key, value)
+        self.store.update("files", record)
+        self._commit("edit_document", record.id, record.name)
+        return self._file_row(record)
+
+    def files_open(self, file_id: str) -> dict:
+        path = documents.path_of(self.store, self._file(file_id))
+        if path is None:
+            raise ApiError(404, "that file is missing from the data folder")
+        try:
+            _open_with_os(path)
+        except OSError:
+            raise ApiError(500, "Nothing on this computer opened that file.") from None
+        return {"ok": True}
+
+    def files_delete(self, file_id: str) -> dict:
+        record = self._file(file_id)
+        if record.deleted_at is None:
+            raise ApiError(409, "Move it to the bin first.")
+        name = record.name
+        if documents.remove(self.store, [record],
+                            lambda: self._commit("delete_document", file_id, name)):
+            raise ApiError(409, "That file is open in another program. Close it, then try again.")
+        return {"ok": True}
+
     # ------------------------------------------------------------------ approvals (Ask first)
 
     def _proposal(self, proposal_id: str):
@@ -1715,23 +1933,16 @@ class WebApp:
     def proposal_approve(self, proposal_id: str) -> dict:
         entry = self._proposal(proposal_id)
         snapshot = self.store.revision("before-approve")
-        rows = _undo_rows(self.store)
+        rows, profile = _undo_rows(self.store), self._profile_state()
+        label = describe(self.store.view(), entry.tool, entry.args, old_word="was")
         result = json.loads(execute_tool(self.store, entry.tool, dict(entry.args or {}),
                                          today=self.today(), approved=True))
         if "error" in result:
             raise ApiError(400, str(result["error"]))
         self.store.doc.proposals.remove(entry)
         self.store.save()
-        undo_id = None
-        changes = _undo_diff(rows, _undo_rows(self.store))
-        if changes:
-            undo_id = new_id("undo")
-            now = time.time()
-            records = [r for r in self._undo_records() if r["expires"] > now]
-            records.append({"id": undo_id, "expires": now + UNDO_SECONDS,
-                            "tool": entry.tool, "changes": changes})
-            self._save_undo(records[-UNDO_KEEP:])
-        elif snapshot is not None:
+        undo_id = self._record_undo(entry.tool, label, rows, profile)
+        if undo_id is None and snapshot is not None:
             # No store rows changed (a profile or file write): only the whole-store
             # snapshot can undo it, and only while nothing else has changed.
             undo_id = new_id("undo")
@@ -1743,6 +1954,32 @@ class WebApp:
             # else has changed since this approval.
             queue[undo_id] = (snapshot, self.store.version, now + UNDO_SECONDS)
         return {"ok": True, "result": result, "undo_id": undo_id}
+
+    def _profile_state(self) -> dict:
+        """profile.md and its approval hash: the one thing a tool writes outside the store."""
+        path = self.data_dir / "profile.md"
+        # latin-1 round-trips any bytes, so an odd encoding cannot break an approval.
+        return {"text": path.read_bytes().decode("latin-1") if path.exists() else None,
+                "hash": self.store.settings.profile_hash}
+
+    def _record_undo(self, tool: str, label: str, before: dict, profile: dict,
+                     call_id: str = "") -> str | None:
+        """Keep what one assistant write changed, so it can be put back. None: no change."""
+        changes = _undo_diff(before, _undo_rows(self.store))
+        now_profile = self._profile_state()
+        if now_profile["text"] != profile["text"]:
+            changes.append({"c": "profile", "id": "profile.md", "op": "changed",
+                            "before": profile, "after": now_profile})
+        if not changes:
+            return None
+        undo_id = new_id("undo")
+        now = time.time()
+        records = [r for r in self._undo_records() if r["expires"] > now]
+        records.append({"id": undo_id, "expires": now + UNDO_SECONDS, "tool": tool,
+                        "label": label, "call_id": call_id, "changes": changes,
+                        "at": datetime.now().isoformat(timespec="seconds")})
+        self._save_undo(records[-UNDO_KEEP:])
+        return undo_id
 
     def _undo_records(self) -> list[dict]:
         row = self.store._conn.execute(
@@ -1759,7 +1996,10 @@ class WebApp:
         rows = _undo_rows(self.store)
         for ch in record["changes"]:
             now = rows.get((ch["c"], ch["id"]))
-            if ch["op"] == "created":
+            if ch["c"] == "profile":
+                bad = self._profile_state()["text"] != ch["after"]["text"]
+                what = "was edited"
+            elif ch["op"] == "created":
                 bad = now != ch["after"]
                 what = "was edited"
             elif ch["op"] == "changed":
@@ -1768,10 +2008,21 @@ class WebApp:
             else:
                 bad = now is not None
                 what = "was re-created"
+            if bad and ch["c"] == "files":
+                raise ApiError(409, "That document has been changed or removed since, so it "
+                                    "was left as it is.")
             if bad:
                 raise ApiError(409, f"{ch['c']} {ch['id']} {what} since the approval, so "
                                     "undoing would overwrite that; undo it by hand instead")
         for ch in record["changes"]:
+            if ch["c"] == "profile":
+                path = self.data_dir / "profile.md"
+                if ch["before"]["text"] is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(ch["before"]["text"].encode("latin-1"))
+                self.store.settings.profile_hash = ch["before"]["hash"]
+                continue
             cls = dbm.TABLES[ch["c"]][0]
             now = rows.get((ch["c"], ch["id"]))
             if ch["op"] == "created":
@@ -2001,7 +2252,8 @@ class WebApp:
                 raise ApiError(403, "The PIN is not right.")
         # A store holding only the seeded Dashboard has nothing to protect, so it needs no force.
         view = self.store.view()
-        empty = not (view.accounts or view.transactions or view.items or view.doc.messages)
+        empty = not (view.accounts or view.transactions or view.items or view.doc.messages
+                     or view.doc.files)
         force = bool(body.get("force")) or empty
         try:
             if dry:
@@ -2089,6 +2341,14 @@ def _routes(app: WebApp) -> list[Route]:
         r("DELETE", "/api/chat", lambda m, q, b: app.chat_clear()),
         r("DELETE", "/api/chat/([^/]+)", lambda m, q, b: app.chat_delete(m[1])),
         r("POST", "/api/chat/truncate", lambda m, q, b: app.chat_truncate(b)),
+        r("POST", "/api/chat/stop", lambda m, q, b: app.chat_stop(), offstore=True),
+        r("GET", "/api/ai/overview", lambda m, q, b: app.ai_overview()),
+        r("GET", "/api/files", lambda m, q, b: app.files_list()),
+        r("POST", "/api/files", lambda m, q, b: app.files_add(b)),
+        r("PATCH", "/api/files/([^/]+)", lambda m, q, b: app.files_patch(m[1], b)),
+        r("DELETE", "/api/files/([^/]+)", lambda m, q, b: app.files_delete(m[1])),
+        r("POST", "/api/files/([^/]+)/open", lambda m, q, b: app.files_open(m[1])),
+        r("GET", "/api/ai/changes", lambda m, q, b: app.ai_changes()),
         r("GET", "/api/ai/tools", lambda m, q, b: app.ai_tools()),
         r("POST", "/api/proposals/([^/]+)/approve", lambda m, q, b: app.proposal_approve(m[1])),
         r("POST", "/api/proposals/([^/]+)/reject", lambda m, q, b: app.proposal_reject(m[1])),

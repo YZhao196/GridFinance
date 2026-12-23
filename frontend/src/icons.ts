@@ -1,5 +1,6 @@
 import add from "./icons/add.svg";
 import analytics from "./icons/analytics.svg";
+import attach from "./icons/attach.svg";
 import line from "./icons/chart--line.svg";
 import chat from "./icons/chat.svg?no-inline";
 import check from "./icons/checkmark.svg";
@@ -9,6 +10,7 @@ import right from "./icons/chevron--right.svg";
 import up from "./icons/chevron--up.svg";
 import close from "./icons/close.svg";
 import dashboard from "./icons/dashboard.svg";
+import document_ from "./icons/document.svg";
 import download from "./icons/download.svg";
 import draggable from "./icons/draggable.svg";
 import help from "./icons/help.svg";
@@ -26,7 +28,7 @@ import table from "./icons/table--split.svg";
 import tiles from "./icons/tiles.svg?no-inline";
 import time from "./icons/time.svg";
 
-export const ICONS = { add, analytics, line, chat, check, down, left, right, up, close, dashboard, download, draggable, help, bell, maximize, minimize, more, receipt, renew, restore, search, send, settings, table, tiles, time } as const;
+export const ICONS = { add, analytics, attach, document: document_, line, chat, check, down, left, right, up, close, dashboard, download, draggable, help, bell, maximize, minimize, more, receipt, renew, restore, search, send, settings, table, tiles, time } as const;
 export type IconName = keyof typeof ICONS;
 
 /** The rail icon for a canvas is chosen from its name by keyword (§2.1). */

@@ -12,7 +12,7 @@ export const tileData = signal<Record<string, TileResult>>({});
 export const loading = signal(true);
 export const fatal = signal<string | null>(null);
 export const editing = signal(false);
-export const page = signal<"canvas" | "sheets" | "pending" | "settings">("canvas");
+export const page = signal<"canvas" | "sheets" | "pending" | "documents" | "settings">("canvas");
 export const settingsSection = signal("General");
 export const alerts = signal<{ count: number; reviews: number; rows: any[] }>({ count: 0, reviews: 0, rows: [] });
 export const sheetFilter = signal<Record<string, string>>({});
@@ -332,6 +332,10 @@ export function openRef(ref: Ref | undefined, from?: { hook?: string }) {
       return;
     case "import":
       openPop("import", { tab: "history", id: ref.id });
+      return;
+    case "document":
+      page.value = "documents";
+      editing.value = false;
       return;
     default:
       openPop("editor", { ref });

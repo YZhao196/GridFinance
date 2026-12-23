@@ -8,7 +8,7 @@ import { EM } from "../format";
 import { slideIn } from "../motion";
 
 export const Icon = ({ name, size = 20 }: { name: IconName; size?: 12 | 16 | 20 }) => (
-  <span class={`ico ${size === 16 ? "s16" : size === 12 ? "s12" : ""}`} style={{ "--icon": `url(${ICONS[name]})` } as JSX.CSSProperties} aria-hidden="true" />
+  <span class={`ico ${size === 16 ? "s16" : size === 12 ? "s12" : ""}`} style={{ "--icon": `url("${ICONS[name]}")` } as JSX.CSSProperties} aria-hidden="true" />
 );
 
 export const IconButton = ({ icon, label, onClick, disabled, size = 16, active, menuTrigger }: { icon: IconName; label: string; onClick?: (e: MouseEvent) => void; disabled?: boolean; size?: 12 | 16 | 20; active?: boolean; menuTrigger?: boolean }) => (
@@ -357,34 +357,6 @@ export function ModeSeg() {
   return (
     <div class="seg" role="group" aria-label="What the assistant may change">
       {AI_MODES.map((m) => <button key={m.id} class={mode === m.id ? "on" : ""} onClick={() => setAiMode(m)}>{m.label}</button>)}
-    </div>
-  );
-}
-
-/** Changes the assistant proposed under Ask first, waiting for a decision. */
-export function Proposals() {
-  const list = boot.value?.ai.proposals ?? [];
-  if (!list.length) return null;
-  const decide = async (id: string, verb: "approve" | "reject") => {
-    try {
-      const r = await api.post<{ undo_id?: string }>(`/api/proposals/${id}/${verb}`);
-      await refresh();
-      if (verb === "approve") {
-        const undo = r.undo_id ? async () => { await run(() => api.post("/api/proposals/undo", { id: r.undo_id }), "Change undone"); } : undefined;
-        toast("Change applied", undo);
-      } else toast("Change rejected");
-    } catch (e) { toast(errorText(e), undefined, true); }
-  };
-  const summary = (p: { tool: string; args: Record<string, any> }) => `${p.tool.replace(/_/g, " ")}: ${Object.entries(p.args).map(([k, v]) => `${k} ${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ")}`;
-  return (
-    <div class="col" style={{ gap: 8 }}>
-      {list.map((p) => (
-        <div class="card" key={p.id} style={{ borderColor: "var(--purple)" }}>
-          <span class="label">The assistant wants to make this change</span>
-          <span class="mono" style={{ fontSize: 12, overflowWrap: "anywhere" }}>{summary(p)}</span>
-          <div class="row"><Button small kind="primary" onClick={() => decide(p.id, "approve")}>Approve</Button><Button small kind="ghost" onClick={() => decide(p.id, "reject")}>Reject</Button></div>
-        </div>
-      ))}
     </div>
   );
 }

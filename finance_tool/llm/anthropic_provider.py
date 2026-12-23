@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import inspect
 import json
 from typing import Any
@@ -82,8 +83,12 @@ class AnthropicProvider:
 
             flush()
             if role == "user":
-                out.append({"role": "user",
-                            "content": [{"type": "text", "text": message.get("content") or ""}]})
+                blocks = [{"type": "document" if part["mime"] == "application/pdf" else "image",
+                           "source": {"type": "base64", "media_type": part["mime"],
+                                      "data": base64.b64encode(part["data"]).decode("ascii")}}
+                          for part in message.get("attachments") or []]
+                out.append({"role": "user", "content": blocks + [
+                    {"type": "text", "text": message.get("content") or ""}]})
             elif role == "assistant":
                 if message.get("raw") is not None:
                     out.append({"role": "assistant", "content": message["raw"]})

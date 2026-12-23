@@ -521,7 +521,7 @@ Floors below are the smallest span at which the widget still says something true
 
 | Widget | Hook | Bands | Floor | What it shows, and what you can do |
 |---|---|---|---|---|
-| **AI chat** | `ai_chat` | S / W / T | 4×4 | The assistant's home. At rest it shows the last four turns from the hook as **rendered markdown** — bold, italics, lists and code — with an input row at the bottom. `Enter` sends through `assistant.chat.send`; the reply appends to the tile and the transcript is saved once. Activating the header opens the full chat popout: the **whole stored history**, scrollable, with each assistant turn's **Thinking** disclosure showing the stored reasoning. With no provider configured the input stays visible but disabled and says what Settings needs — never an error. |
+| **AI chat** | `ai_chat` | S / W / T | 8×8 | The assistant's home, and the same component as the side drawer: tabs for **Chat** (rendered markdown, a plain-language list of what the agent did, Thinking, changes waiting for approval, Stop), **Tasks** (ready-made jobs), **Changes** (what the assistant changed, undo for 24 hours) and **Tools** (what it may read and change). The composer carries the mode (read-only / ask first / auto) and model. From 17 columns wide an **At a glance** column sits beside the chat. With no provider configured the input stays visible but disabled and says what Settings needs — never an error. |
 | **Insight digest** | `ai_insight` | S / W / T | 4×3 | Three facts worth a look: the category that moved most against the previous period, a merchant that is new this period, and the budget that slipped furthest. Each row opens its category or merchant; **Explain** sends the facts to chat for narration. Empty reads `nothing unusual this period`. |
 | **Anomaly watch** | `ai_anomalies` | S / W / T | 4×3 | Charges that look unlike the user's history: a duplicate within a few days, a subscription price jump of 20% or more, an unusually large payment. Each row opens the transaction; **Explain** sends the list to chat. Colour by sign, never by alarm alone. |
 | **Goal coach** | `ai_goal_coach` | S / W / T | 4×3 | Every goal with saved, target, projected date and monthly contribution; the note counts those off track. **Coach me** sends the projections to chat for the one change that would bring them forward. Each row opens the goal. |
@@ -851,6 +851,16 @@ point so the builder never has to guess how a control is wired.
 - **Toasts** are only for a completed, reversible action (`Saved`, `3 filed`); they never carry an error.
 - **The store is never written from a worker thread.** A worker opens its own store, saves, closes, and the UI reloads.
 - **No spinner without a word.** A busy surface says what it is doing (`Importing 2 of 3`, `Waiting for the assistant…`).
+
+---
+
+### Documents page
+
+Rail and palette entry *Documents*. A list of kept files with search, a category filter and
+*Add files* (or drop onto the page); each row has Ask AI, Edit and Delete, and says when it has
+expired or expires within 30 days. Delete moves to a bin (30 days, Restore or *Delete for good*).
+The chat composer has an attach button (this computer, or a kept document) and accepts drop and
+paste; a sent file can be kept from its chip.
 
 ---
 

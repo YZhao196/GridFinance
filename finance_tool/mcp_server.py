@@ -215,6 +215,31 @@ def create_server(store: Store | None = None, *, today: date | None = None,
                    new_date=new_date, note=note, transaction_id=transaction_id)
 
     @server.tool()
+    def save_goal(name: str, target: float | None = None,
+                  saved: float | None = None) -> str:
+        """Create a savings goal, or update the one with the same name."""
+        return run("save_goal", name=name, target=target, saved=saved)
+
+    @server.tool()
+    def update_bill(item_id: str, amount: float | None = None, name: str | None = None,
+                    end: str | None = None) -> str:
+        """Change a plan item's amount or name, or set the last date it applies."""
+        return run("update_bill", item_id=item_id, amount=amount, name=name, end=end)
+
+    @server.tool()
+    def list_documents(category: str | None = None, query: str | None = None) -> str:
+        """Documents the user keeps: names, categories and dates, not their contents."""
+        return run("list_documents", category=category, query=query)
+
+    @server.tool()
+    def save_document(file_id: str, name: str | None = None, category: str | None = None,
+                      date: str | None = None, expires: str | None = None,
+                      note: str | None = None) -> str:
+        """File or update a document: name, category, date, expiry date and note."""
+        return run("save_document", file_id=file_id, name=name, category=category, date=date,
+                   expires=expires, note=note)
+
+    @server.tool()
     def list_audit(limit: int = 50) -> str:
         """Recent changes by the user, the assistant or MCP, newest first."""
         return run("list_audit", limit=limit)

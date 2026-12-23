@@ -409,6 +409,15 @@ def test_appending_to_the_profile_records_the_hash_so_it_stays_trusted(tmp_path)
     store.close()
 
 
+def test_appending_does_not_approve_an_outside_edit(tmp_path):
+    store = _assistant_store(tmp_path, "user")
+    (tmp_path / "profile.md").write_text("# Injected\n", encoding="utf-8")
+    execute_tool(store, "append_to_profile", {"text": "Saves monthly"}, today=TODAY, now=NOW)
+    assert "Injected" not in chat.build_system(store, today=TODAY)
+    assert "changed outside" in execute_tool(store, "read_profile", {}, today=TODAY, now=NOW)
+    store.close()
+
+
 # ----------------------------------------------------------------------- R-03 profile read
 
 

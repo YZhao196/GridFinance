@@ -62,7 +62,7 @@ stops adding anything, often because the data source returns a fixed number of r
 | Uncategorised review | 8×3 | 8×3 | 16×10 | count → suggested rules |
 | Pending categorisation | 8×5 | 8×6 | 18×10 | waiting count → queue |
 | Categorisation rules | 8×5 | 12×7 | 24×13 | pattern·category → match type and hits |
-| AI chat | 8×7 | 8×10 | 24×18 | log + composer → mode switch → starters |
+| AI chat | 8×8 | 8×10 | 24×18 | tabs + log + composer → side column from 17 wide (see the assistant redesign) |
 | Insight digest | 6×4 | 8×5 | 18×8 | facts with Explain |
 | Anomaly watch | 6×4 | 8×5 | 18×11 | charges with reasons |
 | Goal coach | 7×4 | 8×6 | 18×11 | goals with Coach me |
