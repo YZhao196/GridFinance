@@ -86,7 +86,7 @@ finance_tool/
     cache.py       memoisation keyed on store.version
     library.py     the 53 hooks the catalogue and the bell call
   llm/              provider-neutral chat + classification; lazy SDK imports
-  assistant/        chat loop, 29 tools, finance context
+  assistant/        chat loop, 31 tools, finance context
   query.py          read-only SQL over the store
   tiles.py          run a saved custom-tile SELECT as WidgetData
   httpapi.py        local CDR-shaped read-only HTTP API, PIN-gated
@@ -1641,7 +1641,7 @@ load_history(store, limit=HISTORY_LIMIT) / clear(store)
 send(store, user_text, *, provider, today, now=None, save=False) -> dict
 ```
 
-Up to `MAX_TOOL_ROUNDS = 8` tool rounds, then a final answer with tools disabled. All 29
+Up to `MAX_TOOL_ROUNDS = 8` tool rounds, then a final answer with tools disabled. All 31
 tools are bound to GridFinance: `get_finance_context`, `search_transactions`,
 `get_spending_summary`, `list_uncategorised`, `list_review_items`, `list_categories`,
 `set_category`, `create_rule`, `add_note`, `write_summaries`, `read_profile`,
@@ -1649,7 +1649,16 @@ tools are bound to GridFinance: `get_finance_context`, `search_transactions`,
 `settle_bill`, `save_goal`, `update_bill`, `list_notes`, `read_note`, `create_note`,
 `append_to_note`, `add_expense`,
 `create_custom_tile`, `list_custom_tiles`, `run_custom_tile`, `list_audit`, `read_tile`,
-`query_sql`.
+`query_sql`, `list_documents`, `save_document`.
+
+**Files** (`store/documents.py`). Attached and kept files live in `data/files/<id>/<name>`
+with a `files` record. Routes: `GET/POST /api/files`, `PATCH/DELETE /api/files/<id>`,
+`POST /api/files/<id>/open`; `/api/chat` also takes `files` (name and base64 data) and
+`file_ids`. PDFs and images go to the provider as attachments, text files as
+`<untrusted_file>` blocks, at most 5 files and 20 MB per message; Word and Excel files are
+kept but not read. While any message in the history has a file, or was written while one was
+there or after a tool answer quoted a document's name or note, every write is queued for
+approval (`ChatMessage.tainted`). Bytes are deleted only after the store has saved.
 
 `read_tile` evaluates any hook by id, with a lens and anchor, and returns its `WidgetData`
 — that is how the model reads computed metrics (budget pace, projections, predictions)
@@ -1771,6 +1780,7 @@ tool below refuses and says so.
 | Upcoming expenses (plan items) | Yes (`add_expense`) | One planned expense at a time. It is the plan's expectation, not a transaction or a balance; audited and undoable. |
 | One occurrence's state | Yes (`settle_bill`) | Marks it paid or unpaid, moves its due date, or skips/unskips it — one occurrence, never the series. A late-arriving payment can be settled this way; the change is audited and a revision is taken. |
 | Savings goals | Yes (`save_goal`) | Creates a goal or changes its target or saved amount; audited and undoable. |
+| A document's details | Yes (`save_document`) | Keeps an attached file, or changes a kept one's name, category, dates or note; it cannot delete one. |
 | A plan item | Yes (`update_bill`) | Its amount, name or last date; never deleted. Audited and undoable. |
 | Notepad tabs | Yes (`create_note`, `append_to_note`) | The user's own scratch space; the assistant may add and append, never delete or rename. |
 | The profile file | Append only (`append_to_profile`) | Durable facts the user asked it to remember. |

@@ -52,13 +52,14 @@ Claude Desktop configuration (adjust the path and interpreter):
 `get_finance_context`, `search_transactions`, `get_spending_summary`,
 `list_uncategorised`, `list_review_items`, `list_categories`, `list_recurring`,
 `upcoming_expenses`, `late_payments`, `list_notes`, `read_note`, `list_audit`,
-`read_tile`, `query_sql`, `list_custom_tiles`, `run_custom_tile`, `read_profile`.
+`read_tile`, `query_sql`, `list_custom_tiles`, `run_custom_tile`, `read_profile`,
+`list_documents` (names, categories and dates; never a file's contents).
 
 **Write** (gated by `Settings.ai_writes`, audited)
 
 `set_category`, `create_rule`, `add_note`, `append_to_profile`, `write_summaries`,
 `create_note`, `append_to_note`, `add_expense`, `settle_bill`, `create_custom_tile`,
-`save_goal`, `update_bill`.
+`save_goal`, `update_bill`, `save_document`.
 
 `late_payments` lists overdue plan expenses with candidate bank rows that may have settled
 them; `settle_bill` marks one occurrence paid or unpaid, moves its due date, or skips it, so

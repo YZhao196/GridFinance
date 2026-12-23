@@ -71,7 +71,7 @@ def test_the_wrappers_use_the_same_tools_and_respect_the_write_switch(
     store = _store(tmp_path)
     server = create_server(store, today=TODAY)
 
-    assert len(server.tools) == 30
+    assert len(server.tools) == 32
     assert {"create_note", "add_expense", "create_custom_tile",
             "read_tile", "list_audit", "ask_finance_assistant",
             "late_payments", "settle_bill"} <= set(server.tools)

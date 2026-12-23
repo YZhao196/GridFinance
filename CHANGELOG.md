@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **File attachments.** Attach PDFs, images and text files to a chat message by button, drop or
+  paste, or pick a kept document. While a conversation holds a file, or has read a document's
+  name or note, every change the assistant wants to make waits for your approval, even in Auto
+  mode.
+- **Documents page.** Keep tax papers, insurance, receipts and warranties, with a category, a
+  note and an expiry date that shows under Notifications a month ahead. Deleted files stay in a
+  bin for 30 days. Two more tools: `list_documents` and `save_document`. The store schema is now
+  version 7.
 - **Assistant redesign.** The AI chat tile and drawer are one component with Chat, Tasks,
   Changes and Tools tabs, an At a glance column, live steps in plain words, and a Stop that
   ends the run on the server. Changes made in Auto mode can now be undone, waiting changes

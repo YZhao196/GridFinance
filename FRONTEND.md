@@ -854,6 +854,16 @@ point so the builder never has to guess how a control is wired.
 
 ---
 
+### Documents page
+
+Rail and palette entry *Documents*. A list of kept files with search, a category filter and
+*Add files* (or drop onto the page); each row has Ask AI, Edit and Delete, and says when it has
+expired or expires within 30 days. Delete moves to a bin (30 days, Restore or *Delete for good*).
+The chat composer has an attach button (this computer, or a kept document) and accepts drop and
+paste; a sent file can be kept from its chip.
+
+---
+
 ## 12. Custom tiles
 
 All six former AI candidates are now in the catalogue (§6.3). The Tile builder is the one

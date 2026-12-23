@@ -99,3 +99,18 @@
 .asst-send { margin-left: auto; flex: none; min-width: 30px; height: 28px; display: inline-flex; align-items: center; justify-content: center; padding: 0 8px; border: 0; border-radius: var(--r-sm); background: var(--fg); color: var(--bg); font-size: var(--fs-xs); }
 .asst-send:disabled { background: var(--panel); color: var(--muted); opacity: 0.6; cursor: not-allowed; }
 .asst-acts .link-btn:disabled { opacity: 0.45; cursor: default; text-decoration: none; }
+
+/* Attached files: chips in the composer and under a sent message. */
+.asst-main.over { outline: 2px dashed var(--line-hover); outline-offset: 2px; border-radius: var(--r-md); }
+.asst-files { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 2px; list-style: none; max-height: 64px; overflow-y: auto; }
+.asst-files.sent { justify-content: flex-end; max-height: none; padding: 0; }
+.asst-file { display: flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--r-sm); font-size: var(--fs-xs); color: var(--muted); }
+.asst-file .ell { max-width: 160px; min-width: 0; }
+.asst-file button.ell { padding: 0; border: 0; background: transparent; color: var(--fg); font-size: inherit; }
+.asst-file button.ell:hover:not(:disabled) { text-decoration: underline; }
+.asst-file button.ell:disabled { color: var(--dim); cursor: default; }
+.asst-file small { flex: none; color: var(--dim); }
+.asst-file .icon-btn { width: 18px; height: 18px; flex: none; }
+.asst-attach { flex: none; width: 26px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--muted); }
+.asst-attach:hover:not(:disabled) { background: var(--hover); color: var(--fg); }
+.asst-attach:disabled { opacity: 0.5; cursor: not-allowed; }

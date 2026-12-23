@@ -1,9 +1,10 @@
 // The assistant's pure parts: the transcript folded into turns, and the task list.
 
-export interface ChatMsg { id: string; role: "user" | "assistant" | "tool"; content: string; thinking: string; tool_calls: any[] }
+export interface Attached { id: string; name: string; size: number; kept: boolean; available: boolean }
+export interface ChatMsg { id: string; role: "user" | "assistant" | "tool"; content: string; thinking: string; tool_calls: any[]; files?: Attached[] }
 export interface Step { id: string; name: string; label: string; args: unknown; result?: string; state: "running" | "ok" | "wait" | "fail"; note: string }
 export interface AiTurn { role: "assistant"; id: string; ids: string[]; text: string; thinking: string; steps: Step[] }
-export type Turn = { role: "user"; id: string; text: string } | AiTurn;
+export type Turn = { role: "user"; id: string; text: string; files: Attached[] } | AiTurn;
 
 /** What a tool's answer means to the person watching. */
 export function stepState(content: string, isError: boolean): Pick<Step, "state" | "note"> {
@@ -21,7 +22,7 @@ export function fold(msgs: ChatMsg[]): Turn[] {
   const turns: Turn[] = [];
   let open: AiTurn | null = null;
   for (const m of msgs) {
-    if (m.role === "user") { open = null; turns.push({ role: "user", id: m.id, text: m.content }); continue; }
+    if (m.role === "user") { open = null; turns.push({ role: "user", id: m.id, text: m.content, files: m.files ?? [] }); continue; }
     if (m.role === "tool") {
       const meta = m.tool_calls?.[0] ?? {};
       const step = open?.steps.find((s) => s.id === meta.tool_call_id);
@@ -68,6 +69,8 @@ export const TOOL_HINTS: Record<string, string> = {
   settle_bill: "Mark a bill paid, unpaid, moved or skipped",
   save_goal: "Create or update a savings goal",
   update_bill: "Change a bill's amount, name or end date",
+  list_documents: "Names, categories and expiry dates of documents",
+  save_document: "Keep an attached file, or update a kept one",
   list_audit: "Recent changes to your data",
   read_tile: "The figures behind any dashboard tile",
   query_sql: "Read-only database query for anything else",
@@ -76,12 +79,12 @@ export const TOOL_HINTS: Record<string, string> = {
 export const toolTitle = (name: string) => (name === "query_sql" ? "Query with SQL" : (name[0]?.toUpperCase() ?? "") + name.slice(1).replace(/_/g, " "));
 
 export const conversationText = (msgs: ChatMsg[]) =>
-  fold(msgs).map((t) => (t.role === "user" ? `You: ${t.text}` : `Assistant: ${[...t.steps.map((s) => `[${s.label}]`), t.text].filter(Boolean).join("\n")}`)).join("\n\n");
+  fold(msgs).map((t) => (t.role === "user" ? `You: ${[...t.files.map((f) => `[${f.name}]`), t.text].join(" ")}` : `Assistant: ${[...t.steps.map((s) => `[${s.label}]`), t.text].filter(Boolean).join("\n")}`)).join("\n\n");
 
 /** A note's title from a reply: its first line, without the markdown. */
 export const noteTitle = (text: string) => (text.split("\n").find((l) => l.trim()) ?? "Assistant reply").replace(/[#*_`>|]/g, "").trim().slice(0, 48) || "Assistant reply";
 
-export interface Task { label: string; hint: string; prompt: string; fill?: boolean; writes?: boolean }
+export interface Task { label: string; hint: string; prompt: string; fill?: boolean; writes?: boolean; attach?: boolean }
 
 export const ASK = {
   worth: "What makes up my net worth, and how has it moved over the last six months?",
@@ -97,6 +100,11 @@ export const TASKS: { group: string; tasks: Task[] }[] = [
     { label: "Monthly check-up", hint: "Spending, budgets, bills, and three things to do", prompt: "Do a monthly check-up: income against spending, budgets that are over, overdue bills and anything unusual. Finish with the three things I should do." },
     { label: "Review subscriptions", hint: "What they cost, and what has gone up", prompt: "List my recurring payments with their monthly cost. Point out price rises and any that are not in my plan." },
   ] },
+  { group: "Documents", tasks: [
+    { label: "File a document…", hint: "Attach it, and I name, sort and date it", prompt: "File the attached document: pick the category, and note any renewal or expiry date.", fill: true, writes: true, attach: true },
+    { label: "Read a bill or receipt…", hint: "Attach it to add the bill or match the payment", prompt: "Read the attached bill. Check whether it is already in my plan or paid, and add it if not.", fill: true, writes: true, attach: true },
+    { label: "What expires soon?", hint: "Policies, warranties and renewals", prompt: "Which of my documents expire in the next 90 days, and is there a bill that goes with each?" },
+  ] },
   { group: "Tidy up", tasks: [
     { label: "Categorise new spending", hint: "Files transactions and adds rules", prompt: ASK.uncategorised, writes: true },
     { label: "Match overdue bills", hint: "Marks the ones your bank shows as paid", prompt: ASK.overdue, writes: true },
@@ -111,4 +119,5 @@ export const TASKS: { group: string; tasks: Task[] }[] = [
   ] },
 ];
 
-export const STARTERS = [TASKS[0].tasks[0], TASKS[0].tasks[1], TASKS[1].tasks[0], TASKS[2].tasks[1]];
+const task = (label: string) => TASKS.flatMap((g) => g.tasks).find((t) => t.label === label)!;
+export const STARTERS = ["Where did my money go?", "Monthly check-up", "Categorise new spending", "Can I afford…?"].map(task);

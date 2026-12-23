@@ -40,6 +40,7 @@ from finance_tool.store.entities import (
     Settings,
     Snapshot,
     StoreDocument,
+    StoredFile,
     TrackerItem,
     Transaction,
 )
@@ -73,6 +74,7 @@ ID_PREFIX = {
     "notes": "n",
     "audit": "au",
     "custom_tiles": "ct",
+    "files": "f",
 }
 
 
@@ -194,6 +196,10 @@ class StoreView:
         return self.doc.rules
 
     @property
+    def files(self) -> list[StoredFile]:
+        return self.doc.files
+
+    @property
     def goals(self) -> list[Goal]:
         return self.doc.goals
 
@@ -230,6 +236,9 @@ class StoreView:
 
     def rule(self, entity_id: str | None) -> Rule | None:
         return self._find("rules", entity_id)
+
+    def file(self, entity_id: str | None) -> StoredFile | None:
+        return self._find("files", entity_id)
 
     def goal(self, entity_id: str | None) -> Goal | None:
         return self._find("goals", entity_id)

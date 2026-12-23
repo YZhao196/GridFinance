@@ -8,7 +8,7 @@ import { EM } from "../format";
 import { slideIn } from "../motion";
 
 export const Icon = ({ name, size = 20 }: { name: IconName; size?: 12 | 16 | 20 }) => (
-  <span class={`ico ${size === 16 ? "s16" : size === 12 ? "s12" : ""}`} style={{ "--icon": `url(${ICONS[name]})` } as JSX.CSSProperties} aria-hidden="true" />
+  <span class={`ico ${size === 16 ? "s16" : size === 12 ? "s12" : ""}`} style={{ "--icon": `url("${ICONS[name]}")` } as JSX.CSSProperties} aria-hidden="true" />
 );
 
 export const IconButton = ({ icon, label, onClick, disabled, size = 16, active, menuTrigger }: { icon: IconName; label: string; onClick?: (e: MouseEvent) => void; disabled?: boolean; size?: 12 | 16 | 20; active?: boolean; menuTrigger?: boolean }) => (

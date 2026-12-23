@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 
 from finance_tool.llm.anthropic_provider import CLASSIFY_SYSTEM
@@ -57,7 +58,10 @@ class OpenAIProvider:
         for message in messages:
             role = message.get("role")
             if role == "user":
-                out.append({"role": "user", "content": message.get("content") or ""})
+                text = message.get("content") or ""
+                parts = [self._part(a) for a in message.get("attachments") or []]
+                out.append({"role": "user", "content":
+                            [{"type": "text", "text": text}, *parts] if parts else text})
             elif role == "assistant":
                 entry: dict = {"role": "assistant",
                                "content": message.get("content") or ""}
@@ -76,6 +80,20 @@ class OpenAIProvider:
                             "tool_call_id": message.get("tool_call_id", ""),
                             "content": message.get("content") or "(no output)"})
         return out
+
+    def _part(self, attachment: dict) -> dict:
+        """An image or PDF in the chat-completions shape, or a line saying it cannot be read."""
+        mime, name = attachment["mime"], attachment["name"]
+        url = f"data:{mime};base64,{base64.b64encode(attachment['data']).decode('ascii')}"
+        pdf = mime == "application/pdf"
+        # DeepSeek takes neither; only OpenAI and OpenRouter document PDF file parts.
+        if self.name == "deepseek" or (pdf and self.name not in ("openai", "openrouter")):
+            return {"type": "text", "text":
+                    f"[{name} cannot be read by this model. Tell the user: switch to "
+                    "Anthropic or OpenAI in Settings, or paste the text.]"}
+        if pdf:
+            return {"type": "file", "file": {"filename": name, "file_data": url}}
+        return {"type": "image_url", "image_url": {"url": url}}
 
     def complete(self, *, system: str, messages: list[dict],
                  tools: list[ToolSpec] | None = None,

@@ -76,6 +76,27 @@ def _span(args) -> str:
     return ""
 
 
+def _document(view, args) -> str:
+    record = view.file(str(args.get("file_id") or ""))
+    name = f"“{_text(record.name, 40)}”" if record else "a file"
+    # The same words before and after: a step in the history must not turn into an "update".
+    parts = [f"File {name} in Documents"]
+    if args.get("name"):
+        parts.append(f"name it “{_text(args['name'], 40)}”")
+    if args.get("category"):
+        parts.append(_text(args["category"], 20))
+    if args.get("date"):
+        parts.append(f"dated {_day(args['date'])}")
+    if args.get("expires"):
+        parts.append(f"expires {_day(args['expires'])}")
+    if args.get("note") is not None:
+        note = " ".join(str(args["note"]).split())
+        # Whoever approves this must know there is more than the line shows.
+        more = f" (and {len(note) - 200} more characters)" if len(note) > 200 else ""
+        parts.append(f"note “{_text(note, 200)}”{more}")
+    return " · ".join(parts)
+
+
 def _goal(view, args, old_word: str) -> str:
     name = _text(args.get("name"), 40)
     found = _find_goal(view, args.get("name"))
@@ -133,6 +154,8 @@ def _describe(view, name: str, args: dict, old_word: str) -> str:
         return _goal(view, args, old_word)
     if name == "update_bill":
         return _bill(view, args, old_word)
+    if name == "save_document":
+        return _document(view, args)
     if name == "create_note":
         return f"New note “{_text(args.get('title') or 'Untitled', 40)}”"
     if name == "append_to_note":
@@ -161,6 +184,7 @@ def _describe(view, name: str, args: dict, old_word: str) -> str:
         "list_recurring": "Looked for recurring payments",
         "late_payments": "Checked overdue bills",
         "list_notes": "Listed your notes",
+        "list_documents": "Checked your documents",
         "read_note": "Read a note",
         "read_profile": "Read your profile",
         "write_summaries": "Write the yearly summary files",

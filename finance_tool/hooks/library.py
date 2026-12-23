@@ -28,6 +28,7 @@ from finance_tool.engine import shared as shr
 from finance_tool.engine import tracker as trk
 from finance_tool.hooks import scope as tile_scope
 from finance_tool.hooks.types import Hook, HookContext, Row, WidgetData, widget_data
+from finance_tool.store.documents import expiring
 from finance_tool.words import plural
 
 HOOKS: dict[str, Hook] = {}
@@ -1323,7 +1324,8 @@ def alerts(ctx: HookContext, config: dict) -> WidgetData | None:
         if when is None or when >= cutoff:
             failures.append(record)
     failures = failures[-5:]
-    if not items and not failures:
+    due = expiring(ctx.store.files, ctx.today)
+    if not items and not failures and not due:
         return None
     rows = [
         Row(label=item.question or "Category needed", value=None,
@@ -1338,7 +1340,14 @@ def alerts(ctx: HookContext, config: dict) -> WidgetData | None:
             reference={"kind": "import", "id": record.id})
         for record in failures
     ]
-    total = len(items) + len(failures)
+    rows += [
+        Row(label=record.name, value=None,
+            detail="document · " + ("expired" if days < 0 else "expires today" if days == 0
+                                    else f"expires in {plural(days, 'day')}"),
+            reference={"kind": "document", "id": record.id})
+        for days, record in due[:5]
+    ]
+    total = len(items) + len(failures) + len(due)
     return widget_data(
         total,
         rows=rows,

@@ -2,6 +2,7 @@
 // survives the drawer closing.
 import { signal } from "@preact/signals";
 import { api } from "../api";
+import { readBase64 } from "../files";
 import { boot, errorText, refresh, toast } from "../state";
 import { noteTitle, type ChatMsg } from "./parts";
 
@@ -12,12 +13,18 @@ export interface Overview {
   local: boolean; profile: boolean;
 }
 export interface Change { id: string; tool: string; label: string; at: string | null; call_id: string }
+/** A file going with a message: a new one from this computer, or one the app already has. */
+export interface Attach { name: string; size: number; id?: string; file?: File }
+/** Files handed to the drawer from elsewhere, such as the Documents page. */
+export const incoming = signal<Attach[]>([]);
+const ASK_ABOUT = "Please look at the attached file.";
 
 export const msgs = signal<ChatMsg[]>([]);
 export const total = signal(0);
 export const busy = signal(false);
 export const stopping = signal(false);
-export const failed = signal<{ error: string; text: string; context?: string } | null>(null);
+/** ``saved`` is the id the question was stored under, when the server got that far. */
+export const failed = signal<{ error: string; text: string; context?: string; att: Attach[]; saved?: string } | null>(null);
 export const overview = signal<Overview | null>(null);
 export const changes = signal<Change[]>([]);
 
@@ -42,25 +49,29 @@ export async function loadSide() {
   } catch { /* the chat works without the figures */ }
 }
 
-export async function send(text: string, context?: string) {
-  const message = text.trim();
+export async function send(text: string, context?: string, att: Attach[] = []) {
+  const message = text.trim() || (att.length ? ASK_ABOUT : "");
   if (!message || busy.value) return;
   const before = total.value;
   const ctrl = new AbortController();
   running = ctrl; busy.value = true; failed.value = null;
-  msgs.value = [...msgs.value.filter((m) => m.id !== SENDING), { id: SENDING, role: "user", content: message, thinking: "", tool_calls: [] }];
+  const shown = att.map((a) => ({ id: a.id ?? "", name: a.name, size: a.size, kept: false, available: false }));
+  msgs.value = [...msgs.value.filter((m) => m.id !== SENDING), { id: SENDING, role: "user", content: message, thinking: "", tool_calls: [], files: shown }];
   // Each step is saved as it finishes, so reading the history shows the work as it happens.
   const poll = setInterval(async () => {
     try { const h = await history(); if (running === ctrl && h.total > before) show(h); } catch { /* the send reports failures */ }
   }, 900);
   try {
-    const h = await api.post<History>("/api/chat", { message, context }, ctrl.signal);
+    const files = await Promise.all(att.filter((a) => !a.id).map(async (a) => ({ name: a.name, data: await readBase64(a.file!) })));
+    const file_ids = att.flatMap((a) => (a.id ? [a.id] : []));
+    const h = await api.post<History>("/api/chat", { message, context, files, file_ids }, ctrl.signal);
     if (running === ctrl) show(h);
   } catch (e) {
     clearInterval(poll);
     const h = await history().catch(() => null);
     if (h && running === ctrl) show(h);
-    if (!ctrl.signal.aborted) failed.value = { error: errorText(e), text: message, context };
+    const saved = h && h.total > before ? [...h.messages].reverse().find((m) => m.role === "user")?.id : undefined;
+    if (!ctrl.signal.aborted) failed.value = { error: errorText(e), text: message, context, att, saved };
   } finally {
     clearInterval(poll);
     if (running === ctrl) { running = null; busy.value = false; stopping.value = false; }
@@ -98,10 +109,17 @@ export async function remove(ids: string[]) {
 export async function retryFailed() {
   const f = failed.value;
   if (!f) return;
-  // The unanswered question is still in the transcript; sending it again would double it.
-  const last = msgs.value[msgs.value.length - 1];
-  if (last?.role === "user" && last.content === f.text && !(await truncate(last.id))) return;
-  await send(f.text, f.context);
+  // A stored question is still in the transcript; sending it again would double it. It is
+  // found by id: every message with only files reads the same.
+  let att = f.att;
+  const asked = msgs.value.find((m) => m.id === f.saved);
+  if (asked) {
+    // The server kept its files too: send those rather than upload them again.
+    const files = (asked.files ?? []).filter((x) => x.available);
+    if (files.length) att = files.map(({ id, name, size }) => ({ id, name, size }));
+    if (!(await truncate(asked.id))) return;
+  }
+  await send(f.text, f.context, att);
 }
 
 export async function newChat() {

@@ -278,9 +278,9 @@ def test_clear_removes_the_transcript(tmp_path):
     store.close()
 
 
-def test_the_tool_catalogue_has_twenty_seven_tools():
+def test_the_tool_catalogue_is_complete():
     names = {spec.name for spec in TOOL_SPECS}
-    assert len(TOOL_SPECS) == 29
+    assert len(TOOL_SPECS) == 31
     assert names >= {
         "get_finance_context", "search_transactions", "set_category",
         "create_rule", "query_sql", "write_summaries", "list_notes", "read_note",

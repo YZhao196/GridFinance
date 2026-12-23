@@ -18,10 +18,11 @@ const PAGES: [string, string, string][] = [
   ["canvas", "Dashboard", "01"],
   ["sheets", "Spreadsheets", "02"],
   ["pending", "Pending", "03"],
-  ["settings", "Settings", "04"],
+  ["documents", "Documents", "04"],
+  ["settings", "Settings", "05"],
 ];
 const pageLabel = (p: string) => PAGES.find(([id]) => id === p)?.[1] ?? "Dashboard";
-const PAGE_ICON: Record<string, IconName> = { canvas: "dashboard", sheets: "table", pending: "time", settings: "settings" };
+const PAGE_ICON: Record<string, IconName> = { canvas: "dashboard", sheets: "table", pending: "time", documents: "document", settings: "settings" };
 /** The rail lists pages that are not canvases; canvases have their own section, and Settings sits in the foot. */
 const RAIL_PAGES = PAGES.filter(([id]) => id !== "canvas" && id !== "settings");
 
@@ -41,7 +42,7 @@ const createCanvas = async () => {
   renaming.value = true;
 };
 
-const go = (p: "canvas" | "sheets" | "pending" | "settings") => { page.value = p; };
+const go = (p: typeof page.value) => { page.value = p; };
 
 // ---- the rail ---------------------------------------------------------------------------------------
 
@@ -174,7 +175,7 @@ export function PageHead() {
   const crumb = isCanvas ? "Canvas" : `${PAGES.find(([id]) => id === page.value)?.[2] ?? "01"} / ${title}`;
   const meta = isCanvas
     ? `${period.value?.label ?? ""} · ${c?.widgets.length ?? 0} tile${(c?.widgets.length ?? 0) === 1 ? "" : "s"}`
-    : page.value === "sheets" ? "Every transaction, filterable and exportable" : page.value === "pending" ? "Questions the assistant could not answer alone" : "Accounts, assistant, data and security";
+    : page.value === "sheets" ? "Every transaction, filterable and exportable" : page.value === "pending" ? "Questions the assistant could not answer alone" : page.value === "documents" ? "Papers worth keeping, and what expires when" : "Accounts, assistant, data and security";
   const commit = async () => {
     renaming.value = false;
     const name = draft.trim();
@@ -279,6 +280,7 @@ export const commands = (): Cmd[] => [
   { label: "Settings", group: "App", run: () => openPop("settings", {}) },
   { label: "Go to Pending", group: "Review", run: () => (page.value = "pending") },
   { label: "Open spreadsheets", group: "Pages", run: () => (page.value = "sheets") },
+  { label: "Open documents", group: "Pages", run: () => (page.value = "documents") },
   { label: "Show welcome", group: "App", run: () => run(() => api.patch("/api/settings", { onboarded: false })) },
   { label: "Export all", group: "Data", run: () => openPop("export", {}) },
   { label: "Edit assistant profile", group: "Assistant", run: () => openPop("profile", {}) },

@@ -13,6 +13,7 @@ import { ChatPop } from "./surfaces/Chat";
 import { EditorPop, ListPop, PeekPop, RangePop, SuggestionsPop } from "./surfaces/Editor";
 import { ImportPop, droppedFiles } from "./surfaces/Import";
 import { NotesPop } from "./surfaces/Notes";
+import { DocumentPop, DocumentsPage } from "./surfaces/Documents";
 import { PendingPage } from "./surfaces/Pending";
 import { SettingsPage } from "./surfaces/Settings";
 import { SheetsPage } from "./surfaces/Sheets";
@@ -21,6 +22,7 @@ import { ExportPop, MigratePop, ProfilePop, SqlPop, TransfersPop } from "./surfa
 const REGISTRY = {
   addwidget: AddWidget, notifications: Notifications, chat: ChatPop, import: ImportPop, editor: EditorPop, peek: PeekPop, list: ListPop,
   range: RangePop, suggestions: SuggestionsPop, notes: NotesPop, transfers: TransfersPop, sql: SqlPop, profile: ProfilePop, export: ExportPop, migrate: MigratePop,
+  document: DocumentPop,
 };
 
 function useKeyboard() {
@@ -213,6 +215,7 @@ export function App() {
           {p === "canvas" && <><Teach /><Canvas key={activeId.value} /></>}
           {p === "sheets" && <SheetsPage />}
           {p === "pending" && <PendingPage />}
+          {p === "documents" && <DocumentsPage />}
           {p === "settings" && <SettingsPage />}
         </div>
       </main>

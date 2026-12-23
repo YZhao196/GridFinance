@@ -48,11 +48,12 @@ from finance_tool.store.entities import (
     Rule,
     Settings,
     Snapshot,
+    StoredFile,
     TrackerItem,
     Transaction,
 )
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 DB_NAME = "store.db"
 
@@ -73,6 +74,7 @@ TABLES: dict[str, tuple[Any, str]] = {
     "audit": (AuditEntry, "id"),
     "custom_tiles": (CustomTile, "id"),
     "proposals": (Proposal, "id"),
+    "files": (StoredFile, "id"),
 }
 
 SETTINGS_TABLE = "settings"

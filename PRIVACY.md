@@ -12,6 +12,8 @@ Everything the app stores lives in its `data/` folder:
 
 - `store.db` — accounts, transactions, plan items, categorisations, notes and settings.
 - `statements/` — the statement files you import, and files already read.
+- `files/` — the documents you keep and the files you attach in the chat, as ordinary,
+  unencrypted files. A file you only attached is removed when the chat is cleared.
 - `exports/` and `profile.md` — generated summaries and the assistant's profile notes.
 - `secrets.json` — API keys and the PIN hash, encrypted with Windows DPAPI on Windows; on
   macOS the values themselves live in the login Keychain and the file holds only markers.
@@ -52,7 +54,10 @@ A request can include:
 - recent income, spending, net figures and category totals;
 - the merchant and description of transactions the assistant searches;
 - rows returned by the assistant's read-only SQL queries;
-- the conversation text and the assistant profile notes.
+- the conversation text and the assistant profile notes;
+- the names, categories, dates and notes of your documents when the assistant lists them;
+- **the whole contents of any file you attach**, sent again with each later message until you
+  start a new chat.
 
 The API key is sent to that provider as an authentication header. It is never included in
 exports or logs. The assistant panel repeats this disclosure before you configure a
@@ -95,7 +100,8 @@ automatically** in Settings → About, which also has a manual **Check now**.
   files.
 - **Export:** Settings → Data exports the ledger as JSON and summaries as files.
 - **Delete:** close the app and delete its `data/` folder. Delete individual statements
-  through the import history or the folder.
+  through the import history or the folder, and documents on the Documents page. Backups
+  hold the list of documents, not the files themselves, so copy `files/` to keep them.
 - **Credentials:** remove individual keys in Settings → Assistant / Feeds / Security, or
   use **Clear all secrets**.
 - **Network:** leave the AI provider empty and bank sync off to keep the app entirely

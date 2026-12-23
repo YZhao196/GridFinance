@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { AI_MODES, Banner, Button, Icon, IconButton, Markdown, Menu, Toggle, aiMode, ask, setAiMode, type MenuItem } from "../components/ui";
+import { ACCEPT, MAX_BYTES, MAX_FILES, refusal, shrink, sizeText, type DocFile } from "../files";
 import { longDate, money, plural, when } from "../format";
 import { boot, errorText, openPop, refresh, run, toast } from "../state";
-import { ASK, STARTERS, TASKS, TOOL_HINTS, conversationText, fold, toolTitle, type AiTurn, type Task } from "./parts";
+import { openFile } from "../surfaces/Documents";
+import { ASK, STARTERS, TASKS, TOOL_HINTS, conversationText, fold, toolTitle, type AiTurn, type Attached, type Task } from "./parts";
 import * as chat from "./store";
 import "./assistant.css";
 
@@ -26,12 +28,23 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
   const scroller = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const autoSent = useRef(false);
+  const [att, setAtt] = useState<chat.Attach[]>([]);
+  const [over, setOver] = useState(false);
+  const [adding, setAdding] = useState(false); // a photo may still be shrinking
+  const picker = useRef<HTMLInputElement>(null);
   const msgs = chat.msgs.value, busy = chat.busy.value, failed = chat.failed.value;
   const turns = fold(msgs);
   const lastUser = [...turns].reverse().find((t) => t.role === "user");
 
-  useEffect(() => { chat.load(); }, []);
-  useEffect(() => { chat.loadSide(); }, [b.version]);
+  // Also after an edit elsewhere: a file's chip says whether it is kept, or gone.
+  useEffect(() => { chat.load(); chat.loadSide(); }, [b.version]);
+  useEffect(() => {
+    if (variant !== "pop" || !chat.incoming.value.length) return;
+    const given = chat.incoming.value;
+    chat.incoming.value = [];
+    setTab("chat");
+    setAtt((now) => [...now.filter((a) => !given.some((g) => g.id === a.id)), ...given].slice(0, MAX_FILES));
+  }, [chat.incoming.value]);
   useEffect(() => {
     if (!autosend || !initial || autoSent.current || !ready) return;
     autoSent.current = true;
@@ -51,26 +64,55 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
   }, [draft]);
 
   const submit = (text = draft) => {
-    if (!ready || busy || !text.trim()) return;
-    setDraft(""); setTab("chat");
-    chat.send(text, context);
+    if (!ready || busy || adding || (!text.trim() && !att.length)) return;
+    setDraft(""); setAtt([]); setTab("chat");
+    chat.send(text, context, att);
+  };
+  const addFiles = async (list: File[]) => {
+    if (!ready || !list.length) return;
+    setAdding(true);
+    const small = await Promise.all(list.map(shrink));
+    setAdding(false);
+    setTab("chat");
+    setAtt((now) => {
+      const next = [...now, ...small.map((file) => ({ name: file.name, size: file.size, file }))];
+      const problem = refusal(small)
+        ?? (next.length > MAX_FILES ? `Attach at most ${MAX_FILES} files to a message` : null)
+        ?? (next.reduce((n, a) => n + (a.file ? a.size : 0), 0) > MAX_BYTES ? "Those files are too large to send together (20 MB at most)" : null);
+      if (problem) { toast(problem, undefined, true); return now; }
+      return next;
+    });
+  };
+  const attachMenu = async (e: MouseEvent) => {
+    if (menu) { setMenu(null); return; }
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const docs = await api.get<{ files: DocFile[] }>("/api/files").then((x) => x.files.filter((d) => !d.deleted_at && d.available), () => []);
+    const fromDocs = docs.slice(0, 8).map((d) => ({
+      label: d.name.length > 34 ? `${d.name.slice(0, 33)}…` : d.name, hint: d.category, disabled: att.length >= MAX_FILES || att.some((a) => a.id === d.id), reason: "Attached",
+      onClick: () => setAtt((now) => [...now, { id: d.id, name: d.name, size: d.size }]),
+    }));
+    setMenu({ x: r.left, y: r.bottom + 4, items: [
+      { label: "From this computer…", onClick: () => picker.current?.click() },
+      ...(fromDocs.length ? [{ label: "", divider: true }, ...fromDocs] : []),
+    ] });
   };
   const runTask = (t: Task) => {
     if (!t.fill) { submit(t.prompt); return; }
     setTab("chat"); setDraft(t.prompt);
+    if (t.attach && !att.length) picker.current?.click();
     setTimeout(() => { input.current?.focus(); input.current?.setSelectionRange(t.prompt.length, t.prompt.length); }, 0);
   };
   const retry = (turn: AiTurn) => {
     const at = turns.indexOf(turn);
     const asked = turns.slice(0, at).reverse().find((t) => t.role === "user");
     if (asked?.role !== "user") return;
-    const again = async () => { if (await chat.truncate(asked.id)) chat.send(asked.text, context); };
+    const again = async () => { if (await chat.truncate(asked.id)) chat.send(asked.text, context, reusable(asked.files)); };
     if (turn.steps.some((s) => s.note === "done" || s.state === "wait"))
       ask("Retry this request?", "It starts again from your question. Changes already made or waiting stay, so they could be made twice.", "Retry", again, true);
     else again();
   };
-  const edit = async (id: string, text: string) => {
-    if (await chat.truncate(id)) { setDraft(text); input.current?.focus(); }
+  const edit = async (id: string, text: string, files: Attached[]) => {
+    if (await chat.truncate(id)) { setDraft(text); setAtt(reusable(files)); input.current?.focus(); }
   };
 
   const openMenu = (e: MouseEvent, items: MenuItem[]) => {
@@ -86,7 +128,7 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
   const modeItems: MenuItem[] = [
     ...AI_MODES.map((m) => ({ label: `${m.label}: ${MODE_NOTES[m.id]}${mode === m.id ? "  ✓" : ""}`, onClick: () => { setAiMode(m); } })),
     { label: "", divider: true },
-    { label: "Imported statement data always asks", disabled: true },
+    { label: "Imported data and attached files always ask", disabled: true },
   ];
   const modelItems: MenuItem[] = [
     { label: `${b.ai.provider || "No provider"} · ${b.ai.model || "no model"}`, disabled: true },
@@ -102,7 +144,10 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
   return (
     <>
       <div class="asst">
-        <div class="asst-main">
+        <div class={`asst-main ${over ? "over" : ""}`}
+          onDragOver={(e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); e.stopPropagation(); setOver(true); } }}
+          onDragLeave={(e) => { if (!(e.currentTarget as Node).contains(e.relatedTarget as Node)) setOver(false); }}
+          onDrop={(e) => { if (!e.dataTransfer?.files.length) return; e.preventDefault(); e.stopPropagation(); setOver(false); addFiles([...e.dataTransfer.files]); }}>
           <div class="asst-tabs">
             <div role="tablist" aria-label="Assistant">
               {TABS.map(([id, label]) => (
@@ -128,8 +173,9 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
                 {turns.map((t, i) => t.role === "user" ? (
                   <div class="asst-turn" key={t.id}>
                     <div class="asst-user"><Markdown text={t.text} /></div>
+                    {t.files.length > 0 && <SentFiles files={t.files} />}
                     <div class="asst-acts end">
-                      <button class="link-btn" disabled={busy || !ready} onClick={() => edit(t.id, t.text)}>Edit</button>
+                      <button class="link-btn" disabled={busy || !ready} onClick={() => edit(t.id, t.text, t.files)}>Edit</button>
                       <button class="link-btn" onClick={() => copy(t.text)}>Copy</button>
                       <button class="link-btn" disabled={busy} onClick={() => chat.remove([t.id])}>Delete</button>
                     </div>
@@ -166,21 +212,37 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
           {!ready && <div class="asst-note asst-blocked">{b.ai.reason ?? "No provider is configured."} <button class="link-btn" onClick={() => openPop("settings", { section: "Assistant" })}>Open assistant settings</button></div>}
 
           <div class="asst-composer">
+            {att.length > 0 && (
+              <ul class="asst-files">
+                {att.map((a, i) => (
+                  <li class="asst-file" key={`${a.id ?? a.name}-${i}`}>
+                    <Icon name="attach" size={12} /><span class="ell" title={a.name}>{a.name}</span><small>{sizeText(a.size)}</small>
+                    <IconButton icon="close" size={12} label={`Remove ${a.name}`} onClick={() => setAtt((now) => now.filter((_, n) => n !== i))} />
+                  </li>
+                ))}
+              </ul>
+            )}
+            <input ref={picker} type="file" multiple hidden accept={ACCEPT} onChange={(e) => { const el = e.target as HTMLInputElement; addFiles([...(el.files ?? [])]); el.value = ""; }} />
             <textarea ref={input} rows={1} data-chat-input value={draft} disabled={!ready} aria-label="Ask the assistant"
-              data-dirty={(variant === "pop" && !!draft.trim() && draft !== initial) || undefined}
+              data-dirty={(variant === "pop" && ((!!draft.trim() && draft !== initial) || att.length > 0)) || undefined}
               placeholder={ready ? "Ask, or tell me what to do" : "No provider yet"}
               onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
+              onPaste={(e) => {
+                const files = [...(e.clipboardData?.files ?? [])];
+                if (files.length && !e.clipboardData?.getData("text/plain")) { e.preventDefault(); addFiles(files); }
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); return; }
                 if (e.key === "ArrowUp" && !draft && lastUser?.role === "user") { e.preventDefault(); setDraft(lastUser.text); }
                 if (e.key === "Escape" && busy) { e.stopPropagation(); chat.stop(); }
               }} />
             <div class="asst-composer-row">
+              <button class="asst-attach" data-menu-trigger="1" aria-label="Attach a file" title="Attach a file (or drop or paste one)" disabled={!ready} onClick={attachMenu}><Icon name="attach" size={16} /></button>
               <button class="asst-chip" data-menu-trigger="1" title="What the assistant may change" onClick={(e) => openMenu(e, modeItems)}>{AI_MODES.find((m) => m.id === mode)!.label} ▾</button>
               <button class="asst-chip model" data-menu-trigger="1" title={`Model and effort · ${b.ai.provider || "no provider"} · ${b.ai.model || "no model"}`} onClick={(e) => openMenu(e, modelItems)}>{b.ai.model || "no model"}</button>
               {busy
                 ? <button class="asst-send" aria-label="Stop" disabled={chat.stopping.value} onClick={chat.stop}>Stop</button>
-                : <button class="asst-send" aria-label="Send" title="Send" disabled={!ready || !draft.trim()} onClick={() => submit()}><Icon name="send" size={16} /></button>}
+                : <button class="asst-send" aria-label="Send" title="Send" disabled={!ready || adding || (!draft.trim() && !att.length)} onClick={() => submit()}><Icon name="send" size={16} /></button>}
             </div>
           </div>
         </div>
@@ -230,6 +292,23 @@ function Answer({ turn, live, busy, ready, onRetry }: { turn: AiTurn; live: bool
         </div>
       )}
     </div>
+  );
+}
+
+const reusable = (files: Attached[]) => files.filter((f) => f.available).map(({ id, name, size }) => ({ id, name, size }));
+
+/** The files that went with a message. */
+function SentFiles({ files }: { files: Attached[] }) {
+  return (
+    <ul class="asst-files sent">
+      {files.map((f, i) => (
+        <li class="asst-file" key={f.id || i}>
+          <Icon name="attach" size={12} />
+          <button class="ell" disabled={!f.available} title={f.available ? `Open ${f.name}` : f.name} onClick={() => openFile(f.id)}>{f.name}</button>
+          {f.kept ? <small>in Documents</small> : f.available && <button class="link-btn" onClick={() => openPop("document", { file: f, keep: true })}>Keep</button>}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -303,9 +382,9 @@ function Scope() {
   return (
     <div class="asst-scope">
       <span class="label">What it can see</span>
-      <span>{plural(o.accounts, "account")}, {plural(o.transactions, "transaction")}{o.since ? ` since ${longDate(o.since)}` : ""}, your plan and goals.</span>
+      <span>{plural(o.accounts, "account")}, {plural(o.transactions, "transaction")}{o.since ? ` since ${longDate(o.since)}` : ""}, your plan and goals, and the names and dates of your documents. A file's contents only when you attach it.</span>
       <span>{o.profile ? "Your profile notes are included." : "No profile notes yet."} <button class="link-btn" onClick={() => openPop("profile", {})}>Edit profile</button></span>
-      {ai.configured && <span class={o.local ? "pos" : "warn"}>{o.local ? "Answered on this computer. Nothing is sent out." : `Your questions, a snapshot of your money and anything it looks up are sent to ${ai.provider}.`}</span>}
+      {ai.configured && <span class={o.local ? "pos" : "warn"}>{o.local ? "Answered on this computer. Nothing is sent out." : `Your questions, a snapshot of your money, anything it looks up and any file you attach are sent to ${ai.provider}.`}</span>}
     </div>
   );
 }

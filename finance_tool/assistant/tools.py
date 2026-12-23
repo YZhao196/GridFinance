@@ -28,13 +28,15 @@ from finance_tool.hooks.types import HookContext
 from finance_tool.llm.base import ToolSpec
 from finance_tool import query as sqlquery
 from finance_tool import tiles as custom_tiles
+from finance_tool.store import documents
 from finance_tool.store.entities import EXPENSE, CustomTile, Goal, Item, Note, Proposal, Rule
 from finance_tool.store.store import Store, StoreError, new_id
 from finance_tool.words import plural
 
 WRITE_TOOLS = {"set_category", "create_rule", "add_note", "append_to_profile",
                "write_summaries", "create_note", "append_to_note", "add_expense",
-               "create_custom_tile", "settle_bill", "save_goal", "update_bill"}
+               "create_custom_tile", "settle_bill", "save_goal", "update_bill",
+               "save_document"}
 MAX_AMOUNT = 1e12
 SETTLE_ACTIONS = {"paid", "unpaid", "reschedule", "skip", "unskip"}
 # Every tool that executes SQL over the ledger. They share one provider capability: if a
@@ -183,6 +185,23 @@ TOOL_SPECS: list[ToolSpec] = [
              {"type": "object", "properties": {}, "additionalProperties": False}),
     ToolSpec("read_profile", "Read the user's life/finance profile notes.",
              {"type": "object", "properties": {}, "additionalProperties": False}),
+    ToolSpec("list_documents",
+             "Documents the user keeps: name, category, date, expiry and note. Not their "
+             "contents; you only read files attached to the conversation.",
+             {"type": "object", "properties": {
+                 "category": {"type": "string"}, "query": {"type": "string"}},
+              "additionalProperties": False}),
+    ToolSpec("save_document",
+             "Keep an attached file in Documents, or update a kept one: name, category "
+             "(Tax, Insurance, Receipts, Statements, Contracts, Identity, Warranty or "
+             "Other), date, expiry date and note. Only what you give changes.",
+             {"type": "object", "properties": {
+                 "file_id": {"type": "string"}, "name": {"type": "string"},
+                 "category": {"type": "string", "enum": list(documents.CATEGORIES)},
+                 "date": {"type": "string", "description": "YYYY-MM-DD, as on the document"},
+                 "expires": {"type": "string", "description": "YYYY-MM-DD renewal or expiry"},
+                 "note": {"type": "string"}},
+              "required": ["file_id"], "additionalProperties": False}),
     ToolSpec("append_to_profile",
              "Append a durable fact about the user's finances to their profile.",
              {"type": "object", "properties": {"text": {"type": "string"}},
@@ -439,6 +458,22 @@ def _bill_problem(store: Store, args: dict, today: date) -> str | None:
     return None
 
 
+def _document_problem(store: Store, args: dict) -> str | None:
+    record = store.get("files", str(args.get("file_id") or ""))
+    if record is None or record.deleted_at is not None:
+        return f"no file {args.get('file_id')!r}"
+    category = args.get("category")
+    if category and category not in documents.CATEGORIES:
+        return f"unknown category {category!r}; use one of {', '.join(documents.CATEGORIES)}"
+    for key in ("date", "expires"):
+        if args.get(key):
+            try:
+                date.fromisoformat(str(args[key]))
+            except ValueError:
+                return f"{args[key]!r} is not an ISO date"
+    return None
+
+
 def _write_problem(store: Store, name: str, args: dict, today: date) -> str | None:
     """The error a write would hit on its target or arguments, found before it is queued."""
     view = store.view()
@@ -465,6 +500,8 @@ def _write_problem(store: Store, name: str, args: dict, today: date) -> str | No
         return _goal_problem(store, args)
     if name == "update_bill":
         return _bill_problem(store, args, today)
+    if name == "save_document":
+        return _document_problem(store, args)
     if name == "append_to_note":
         if not any(n.id == str(args.get("note_id") or "") for n in store.doc.notes):
             return f"no note {args.get('note_id')!r}"
@@ -486,7 +523,8 @@ def _write_problem(store: Store, name: str, args: dict, today: date) -> str | No
 
 def execute_tool(store: Store, name: str, args: dict | None, *,
                  today: date, now: datetime | None = None, actor: str = "ai",
-                 approved: bool = False, can_query_sql: bool = True) -> str:
+                 approved: bool = False, can_query_sql: bool = True,
+                 after_file: bool = False) -> str:
     args = {} if args is None else args
     if not isinstance(args, dict):
         return _json({"error": "the tool arguments must be an object"})
@@ -505,6 +543,13 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
         problem = _write_problem(store, name, args, today)
         if problem:
             return _json({"error": problem})
+    if name in WRITE_TOOLS and after_file and not approved:
+        # So can an attached file: while the conversation holds one, every write waits.
+        entry = propose(store, name, args, now=now)
+        return _json({"pending_approval": True, "action_id": entry.id,
+                      "message": "A file is attached to this conversation, so the change is "
+                                 "waiting for the user to approve it. Tell them what you "
+                                 "proposed; do not retry."})
     if name in WRITE_TOOLS and _write_is_untrusted(store, name, args):
         # Imported statement text can smuggle an instruction into the model. A write it
         # could have triggered always waits for a person, even in Auto mode.
@@ -696,6 +741,42 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
                             detail=", ".join(changed), now=moment)
             return _json({"ok": True, "item_id": item.id, "name": item.name,
                           "amount": item.amount})
+
+        if name == "list_documents":
+            category = str(args.get("category") or "").strip().casefold()
+            query = str(args.get("query") or "").strip().casefold()
+            found = [r for r in view.files
+                     if r.kept and r.deleted_at is None
+                     and (not category or r.category.casefold() == category)
+                     and query in f"{r.name} {r.note}".casefold()]
+            found.sort(key=lambda r: (r.added_at or datetime.min, r.id), reverse=True)
+            return _json({"total": len(found), "items": [{
+                "file_id": r.id, "name": sanitise_untrusted(r.name), "category": r.category,
+                "date": r.doc_date, "expires": r.expires,
+                "days_left": (r.expires - today).days if r.expires else None,
+                "note": sanitise_untrusted(r.note)} for r in found[:100]]})
+
+        if name == "save_document":
+            problem = _document_problem(store, args)
+            if problem:
+                return _json({"error": problem})
+            record = store.get("files", str(args["file_id"]))
+            title = " ".join(str(args.get("name") or "").split())[:120]
+            if title:
+                record.name = title
+            record.category = args.get("category") or record.category or "Other"
+            if args.get("date"):
+                record.doc_date = date.fromisoformat(str(args["date"]))
+            if args.get("expires"):
+                record.expires = date.fromisoformat(str(args["expires"]))
+            if args.get("note") is not None:
+                record.note = str(args["note"])[:2000]
+            record.kept = True
+            store.update("files", record)
+            auditlog.record(store, actor, "save_document", target=record.id,
+                            detail=record.category, now=moment)
+            return _json({"ok": True, "file_id": record.id, "name": record.name,
+                          "category": record.category, "expires": record.expires})
 
         if name == "late_payments":
             days = max(1, min(int(args.get("days") or 30), 365))
