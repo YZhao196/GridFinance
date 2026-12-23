@@ -71,7 +71,7 @@ export const CATALOGUE: TileDef[] = [
   t("pending_categorisation", "Pending categorisation", "Review", [8, 5], [8, 6], [18, 10]),
   t("rules_overview", "Categorisation rules", "Review", [8, 5], [12, 7], [24, 13]),
 
-  t("ai_chat", "AI chat", "Assistant", [8, 7], [8, 10], [24, 18]),
+  t("ai_chat", "AI chat", "Assistant", [8, 8], [8, 10], [24, 18]),
   t("ai_insight", "Insight digest", "Assistant", [6, 4], [8, 5], [18, 8]),
   t("ai_anomalies", "Anomaly watch", "Assistant", [6, 4], [8, 5], [18, 11]),
   t("ai_goal_coach", "Goal coach", "Assistant", [7, 4], [8, 6], [18, 11]),

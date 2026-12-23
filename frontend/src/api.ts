@@ -185,7 +185,7 @@ export interface Bootstrap {
   account_scoped: string[];
   views: Record<string, { id: string; label: string }[]>;
   custom_tiles: { id: string; title: string; kind: string; sql: string; value_column: string; label_column: string; x_column: string; y_column: string; unit: string }[];
-  ai: { provider: string; model: string; configured: boolean; reason: string | null; writes: boolean; confirm: boolean; proposals: { id: string; tool: string; args: Record<string, any>; at: string }[] };
+  ai: { provider: string; model: string; configured: boolean; reason: string | null; writes: boolean; confirm: boolean; proposals: { id: string; tool: string; args: Record<string, any>; at: string; summary?: string }[] };
   secrets: Record<string, boolean>;
   secrets_broken: string[];
   secrets_plain: string[];

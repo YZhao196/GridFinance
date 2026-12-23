@@ -715,3 +715,95 @@ def test_viewing_a_fresh_store_writes_no_notes_and_no_audit_entries(tmp_path):
         assert ok(srv, "GET", "/api/audit")["rows"] == []
     finally:
         srv.close()
+
+
+def test_an_auto_change_is_listed_and_can_be_undone(server, with_provider):
+    from finance_tool.llm.base import AssistantTurn, ToolCall
+    ok(server, "PATCH", "/api/settings", {"ai_writes": True, "ai_confirm": False})
+    with_provider(FakeProvider([
+        AssistantTurn("", tool_calls=[ToolCall("g1", "save_goal", {"name": "Japan", "target": 5000})]),
+        AssistantTurn("Done."),
+    ]))
+    history = ok(server, "POST", "/api/chat", {"message": "goal please"})
+    assert history["messages"][1]["tool_calls"][0]["label"].startswith("Goal “Japan”")
+    change = ok(server, "GET", "/api/ai/changes")["changes"][0]
+    assert change["call_id"] == "g1" and change["label"] == "New goal “Japan”: target $5,000.00"
+    ok(server, "POST", "/api/proposals/undo", {"id": change["id"]})
+    assert not [g for g in ok(server, "GET", "/api/e/goals")["rows"] if g["name"] == "Japan"]
+    assert ok(server, "GET", "/api/ai/changes")["changes"] == []
+
+
+def test_a_profile_addition_can_be_undone(server, with_provider):
+    from finance_tool.llm.base import AssistantTurn, ToolCall
+    ok(server, "PATCH", "/api/settings", {"ai_writes": True, "ai_confirm": False})
+    profile = server.app.data_dir / "profile.md"
+    before = profile.read_text(encoding="utf-8") if profile.exists() else None
+    with_provider(FakeProvider([
+        AssistantTurn("", tool_calls=[ToolCall("p1", "append_to_profile", {"text": "Saving for a house"})]),
+        AssistantTurn("Noted."),
+    ]))
+    ok(server, "POST", "/api/chat", {"message": "remember this"})
+    # Ledger-independent writes may still wait for approval; approve if so.
+    for waiting in server.app.store.doc.proposals[:]:
+        ok(server, "POST", f"/api/proposals/{waiting.id}/approve")
+    assert "Saving for a house" in profile.read_text(encoding="utf-8")
+    change = ok(server, "GET", "/api/ai/changes")["changes"][0]
+    ok(server, "POST", "/api/proposals/undo", {"id": change["id"]})
+    after = profile.read_text(encoding="utf-8") if profile.exists() else None
+    assert after == before
+
+
+def test_an_odd_profile_encoding_does_not_block_an_approval(server, with_provider):
+    from finance_tool.llm.base import AssistantTurn, ToolCall
+    ok(server, "PATCH", "/api/settings", {"ai_writes": True, "ai_confirm": True})
+    with_provider(FakeProvider([
+        AssistantTurn("", tool_calls=[ToolCall("g1", "save_goal", {"name": "Japan", "target": 5})]),
+        AssistantTurn("Waiting."),
+    ]))
+    ok(server, "POST", "/api/chat", {"message": "goal"})
+    (server.app.data_dir / "profile.md").write_bytes(b"caf\xe9 notes")
+    waiting = server.app.store.doc.proposals[0]
+    ok(server, "POST", f"/api/proposals/{waiting.id}/approve")
+    assert ok(server, "GET", "/api/ai/overview")
+
+
+def test_a_price_change_keeps_the_bill_linked_and_can_be_undone(server, with_provider):
+    from finance_tool.llm.base import AssistantTurn, ToolCall
+    ok(server, "PATCH", "/api/settings", {"ai_writes": True, "ai_confirm": False})
+
+    def state():
+        items = {i.id: (i.amount, i.start, i.end) for i in server.app.store.doc.items}
+        return items, [list(g.linked_def_ids) for g in server.app.store.doc.goals]
+
+    before = state()
+    with_provider(FakeProvider([
+        AssistantTurn("", tool_calls=[ToolCall("u1", "update_bill", {"item_id": "d_save", "amount": 500})]),
+        AssistantTurn("Done."),
+    ]))
+    ok(server, "POST", "/api/chat", {"message": "I now save 500"})
+    for waiting in server.app.store.doc.proposals[:]:
+        ok(server, "POST", f"/api/proposals/{waiting.id}/approve")
+    items, links = state()
+    assert items["d_save"][0] == 500 and len(items) == len(before[0]) + 1
+    assert any(len(linked) == 2 for linked in links)
+    ok(server, "POST", "/api/proposals/undo", {"id": ok(server, "GET", "/api/ai/changes")["changes"][0]["id"]})
+    assert state() == before
+
+
+def test_a_waiting_change_says_what_it_will_do(server, with_provider):
+    from finance_tool.llm.base import AssistantTurn, ToolCall
+    ok(server, "PATCH", "/api/settings", {"ai_writes": True, "ai_confirm": True})
+    with_provider(FakeProvider([
+        AssistantTurn("", tool_calls=[ToolCall("g1", "save_goal", {"name": "Japan", "target": 5000})]),
+        AssistantTurn("Waiting."),
+    ]))
+    ok(server, "POST", "/api/chat", {"message": "goal please"})
+    proposal = ok(server, "GET", "/api/bootstrap")["ai"]["proposals"][0]
+    assert proposal["summary"] == "New goal “Japan”: target $5,000.00"
+
+
+def test_overview_counts_what_needs_attention_and_stop_is_harmless_when_idle(server):
+    out = ok(server, "GET", "/api/ai/overview")
+    assert out["transactions"] > 0 and out["accounts"] > 0 and out["due"]["count"] >= 0
+    assert out["spent"] >= 0 and out["since"] and out["profile"] is False
+    assert ok(server, "POST", "/api/chat/stop") == {"ok": True}

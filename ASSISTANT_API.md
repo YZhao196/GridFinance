@@ -57,7 +57,8 @@ Claude Desktop configuration (adjust the path and interpreter):
 **Write** (gated by `Settings.ai_writes`, audited)
 
 `set_category`, `create_rule`, `add_note`, `append_to_profile`, `write_summaries`,
-`create_note`, `append_to_note`, `add_expense`, `settle_bill`, `create_custom_tile`.
+`create_note`, `append_to_note`, `add_expense`, `settle_bill`, `create_custom_tile`,
+`save_goal`, `update_bill`.
 
 `late_payments` lists overdue plan expenses with candidate bank rows that may have settled
 them; `settle_bill` marks one occurrence paid or unpaid, moves its due date, or skips it, so

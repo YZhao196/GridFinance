@@ -1,14 +1,19 @@
 """The assistant loop, tools and write gate (§24)."""
 
 import json
-from datetime import date, datetime
+import threading
+import time
+from datetime import date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from finance_tool.assistant import chat
+from finance_tool.assistant.describe import describe
 from finance_tool.assistant.tools import TOOL_SPECS, execute_tool
-from finance_tool.llm.base import AssistantTurn, ToolCall
+from finance_tool.llm.base import AssistantTurn, LLMError, ToolCall
 from finance_tool.store.entities import (
+    Goal,
     EXPENSE,
     Account,
     ChatMessage,
@@ -275,7 +280,7 @@ def test_clear_removes_the_transcript(tmp_path):
 
 def test_the_tool_catalogue_has_twenty_seven_tools():
     names = {spec.name for spec in TOOL_SPECS}
-    assert len(TOOL_SPECS) == 27
+    assert len(TOOL_SPECS) == 29
     assert names >= {
         "get_finance_context", "search_transactions", "set_category",
         "create_rule", "query_sql", "write_summaries", "list_notes", "read_note",
@@ -577,3 +582,187 @@ def test_a_catastrophic_regex_rule_is_refused(tmp_path):
     assert "unsafe" in result["error"]
     assert store.doc.rules == []
     store.close()
+
+
+def _auto_store(tmp_path):
+    store = _store(tmp_path)
+    store.doc.items.append(Item(id="i1", name="Netflix", type=EXPENSE, amount=15.99,
+                                start=date(2026, 1, 1), recurrence={"rrule": "FREQ=MONTHLY"}))
+    return store
+
+
+def test_save_goal_creates_then_updates_by_name(tmp_path):
+    store = _auto_store(tmp_path)
+    first = json.loads(execute_tool(store, "save_goal", {"name": "Japan", "target": 5000}, today=TODAY))
+    assert first["saved"] == 0
+    second = json.loads(execute_tool(store, "save_goal", {"name": "japan", "saved": 750}, today=TODAY))
+    assert second["goal_id"] == first["goal_id"] and second["target"] == 5000 and second["saved"] == 750
+    assert len(store.doc.goals) == 1
+    for bad in ({"name": "New"}, {"name": "Japan"}, {"name": "Japan", "target": -1},
+                {"name": "Japan", "saved": float("nan")}):
+        assert "error" in json.loads(execute_tool(store, "save_goal", bad, today=TODAY))
+
+
+def test_update_bill_changes_a_price_and_refuses_nonsense(tmp_path):
+    store = _auto_store(tmp_path)
+    out = json.loads(execute_tool(store, "update_bill", {"item_id": "i1", "amount": 22.99}, today=TODAY))
+    old, new = store.doc.items
+    # What already fell due keeps the old price; the new one starts at the next due date.
+    # The live half keeps the id, so the next change still reaches the bill.
+    assert out["amount"] == 22.99 and out["item_id"] == new.id == "i1" and old.id != "i1"
+    assert old.amount == 15.99 and old.end == new.start - timedelta(days=1) and new.start >= TODAY
+    for bad in ({"item_id": "nope", "amount": 1}, {"item_id": "i1"}, {"item_id": "i1", "amount": 0},
+                {"item_id": "i1", "end": "2025-01-01"}, {"item_id": "i1", "end": "soon"}):
+        assert "error" in json.loads(execute_tool(store, "update_bill", bad, today=TODAY))
+
+
+def test_stop_discards_what_the_model_asked_for(tmp_path):
+    store = _auto_store(tmp_path)
+    pressed = []
+
+    class Stopper(FakeProvider):
+        def complete(self, **kw):
+            pressed.append(True)          # Stop arrives while the model is thinking
+            return super().complete(**kw)
+
+    provider = Stopper([AssistantTurn("", tool_calls=[
+        ToolCall("c1", "save_goal", {"name": "Japan", "target": 5000})])])
+    out = chat.send(store, "make a goal", provider=provider, today=TODAY,
+                    should_stop=lambda: bool(pressed))
+    assert out["reply"] == chat.STOPPED and not store.doc.goals
+    assert [m.role for m in store.doc.messages] == ["user", "assistant"]
+
+
+def test_a_stop_between_tools_leaves_a_transcript_that_can_be_replayed(tmp_path):
+    store = _auto_store(tmp_path)
+    calls = [ToolCall("c1", "save_goal", {"name": "A", "target": 1}),
+             ToolCall("c2", "save_goal", {"name": "B", "target": 1})]
+    chat.send(store, "two goals", provider=FakeProvider([AssistantTurn("", tool_calls=calls)]),
+              today=TODAY, should_stop=lambda: bool(store.doc.goals))
+    assert [g.name for g in store.doc.goals] == ["A"]
+    assert [m.role for m in store.doc.messages] == ["user", "assistant", "tool", "tool", "assistant"]
+    assert [m["role"] for m in chat.load_history(store)] == ["user", "assistant", "tool", "tool", "assistant"]
+
+
+def test_labels_read_as_sentences_and_never_raise(tmp_path):
+    view = _auto_store(tmp_path).view()
+    assert describe(view, "update_bill", {"item_id": "i1", "amount": 22.99}, old_word="now") == (
+        "Change “Netflix”: amount $15.99 → $22.99 from the next due date")
+    assert describe(view, "search_transactions", {"query": "uber"}) == "Searched transactions for “uber”"
+    assert describe(view, "upcoming_expenses", {"days": "lots"}) == "Upcoming expenses"
+    assert describe(view, "brand_new_tool", None) == "Brand new tool"
+
+
+def test_every_tool_has_a_plain_description_for_the_user():
+    parts = (Path(__file__).parents[1] / "frontend/src/assistant/parts.ts").read_text(encoding="utf-8")
+    assert not [spec.name for spec in TOOL_SPECS if f"\n  {spec.name}: " not in parts]
+
+
+def test_the_approval_line_says_what_will_really_happen(tmp_path):
+    store = _auto_store(tmp_path)
+    view = store.view()
+    settle = {"item_id": "i1", "date": "2026-01-01"}
+    assert describe(view, "settle_bill", settle | {"action": " Skip "}).startswith("Skip “Netflix”")
+    assert "Mark paid" not in describe(view, "settle_bill", settle | {"action": "cancel"})
+    assert "error" in json.loads(execute_tool(store, "settle_bill", settle | {"action": "cancel"}, today=TODAY))
+    assert "the pattern" in describe(view, "create_rule", {"pattern": "a", "match_type": "REGEX"})
+    assert "every day" in describe(view, "add_expense", {"name": "x", "amount": 1, "recurrence": "FREQ=DAILY"})
+    assert "every 2 weeks, 6 times" in describe(
+        view, "add_expense", {"name": "x", "amount": 1, "recurrence": "FREQ=WEEKLY;INTERVAL=2;COUNT=6"})
+    long = "A very long goal name that goes past the forty character cut"
+    execute_tool(store, "save_goal", {"name": long, "target": 10000}, today=TODAY)
+    assert describe(view := store.view(), "save_goal", {"name": long, "target": 100}, old_word="now").startswith("Update goal")
+    execute_tool(store, "save_goal", {"name": "Japan trip", "target": 6000}, today=TODAY)
+    execute_tool(store, "save_goal", {"name": "Japan  trip", "target": 100}, today=TODAY)
+    assert len(store.doc.goals) == 2
+
+
+def test_a_price_change_keeps_the_end_of_a_counted_series_and_refuses_the_impossible(tmp_path):
+    store = _auto_store(tmp_path)
+    plan = Item(id="i2", name="Laptop", type=EXPENSE, amount=100, start=date(TODAY.year, 1, 1),
+                recurrence={"rrule": "FREQ=MONTHLY;COUNT=12"})
+    ended = Item(id="i3", name="Gym", type=EXPENSE, amount=30, start=date(2025, 1, 1),
+                 end=date(2025, 6, 1), recurrence={"rrule": "FREQ=MONTHLY"})
+    store.doc.items.extend([plan, ended])
+    today = date(TODAY.year, 6, 15)
+    execute_tool(store, "update_bill", {"item_id": "i2", "amount": 120}, today=today)
+    assert store.doc.items[-1].end == date(TODAY.year, 12, 1)
+    assert "error" in json.loads(execute_tool(store, "update_bill", {"item_id": "i3", "amount": 40}, today=today))
+    store.doc.items[0].paid = [date(2026, 3, 1)]
+    for bad in ({"item_id": "i1", "end": "2026-02-01"}, {"item_id": "i1", "amount": 0.001}):
+        assert "error" in json.loads(execute_tool(store, "update_bill", bad, today=today))
+    assert "error" in json.loads(execute_tool(store, "add_expense", {"name": "x", "amount": 0.001}, today=today))
+
+
+def test_a_provider_error_after_a_change_keeps_the_record(tmp_path):
+    store = _auto_store(tmp_path)
+
+    class FailsSecond(FakeProvider):
+        def complete(self, **kw):
+            if not self.turns:
+                raise LLMError("rate limited")
+            return super().complete(**kw)
+
+    provider = FailsSecond([AssistantTurn("", tool_calls=[
+        ToolCall("c1", "save_goal", {"name": "Japan", "target": 5000})])])
+    out = chat.send(store, "make a goal", provider=provider, today=TODAY)
+    assert "rate limited" in out["reply"] and len(store.doc.goals) == 1
+    assert [m.role for m in store.doc.messages] == ["user", "assistant", "tool", "assistant"]
+    with pytest.raises(LLMError):          # nothing done yet: the caller offers to resend
+        chat.send(store, "again", provider=FailsSecond([]), today=TODAY)
+
+
+def test_stop_does_not_wait_for_the_provider_or_resend_after_its_error(tmp_path):
+    store = _auto_store(tmp_path)
+    release, pressed = threading.Event(), threading.Event()
+
+    class Slow(FakeProvider):
+        def complete(self, **kw):
+            pressed.set()
+            release.wait(5)
+            raise LLMError("timed out")
+
+    started = time.monotonic()
+    out = chat.send(store, "slow one", provider=Slow([]), today=TODAY, should_stop=pressed.is_set)
+    release.set()
+    assert out["reply"] == chat.STOPPED and time.monotonic() - started < 3
+    assert [m.role for m in store.doc.messages] == ["user", "assistant"]
+
+
+def test_a_stopped_run_leaves_a_cleared_chat_empty(tmp_path):
+    store = _auto_store(tmp_path)
+    pressed = []
+
+    class Clears(FakeProvider):
+        def complete(self, **kw):
+            chat.clear(store)
+            pressed.append(True)
+            return super().complete(**kw)
+
+    chat.send(store, "hi", provider=Clears([AssistantTurn("x")]), today=TODAY,
+              should_stop=lambda: bool(pressed))
+    assert store.doc.messages == []
+
+
+def test_only_this_computer_counts_as_local():
+    assert chat.is_local("ollama", "") and chat.is_local("ollama", "http://localhost:11434")
+    assert chat.is_local("ollama", "127.0.0.1:11434") and chat.is_local("openai", "http://[::1]:8000/v1")
+    assert not chat.is_local("ollama", "https://gpu-box.example.ts.net")
+    assert not chat.is_local("anthropic", "")
+
+
+def test_a_price_change_then_a_stop_date_never_counts_a_bill_twice(tmp_path):
+    store = _auto_store(tmp_path)
+    store.doc.goals.append(Goal(id="g1", name="Trip", target=1000, linked_def_ids=["i1"]))
+    today = date(TODAY.year, 6, 15)
+    store.doc.items[0].paid = [date(TODAY.year, 7, 1)]          # July paid in advance
+    execute_tool(store, "update_bill", {"item_id": "i1", "amount": 20}, today=today)
+    execute_tool(store, "update_bill", {"item_id": "i1", "end": f"{TODAY.year}-10-15"}, today=today)
+    old = next(item for item in store.doc.items if item.id != "i1")
+    live = next(item for item in store.doc.items if item.id == "i1")
+    assert (old.amount, old.end) == (15.99, date(TODAY.year, 7, 31))
+    assert (live.amount, live.start, live.end) == (20, date(TODAY.year, 8, 1), date(TODAY.year, 10, 15))
+    assert sorted(store.doc.goals[0].linked_def_ids) == sorted([old.id, "i1"])
+    view = store.view()
+    assert "(FREQ=WEEKLY;BYDAY=MO,WE)" in describe(
+        view, "add_expense", {"name": "x", "amount": 1, "recurrence": "FREQ=WEEKLY;BYDAY=MO,WE"})

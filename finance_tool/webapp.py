@@ -42,6 +42,8 @@ from finance_tool import query as sqlquery
 from finance_tool import update_check as updates
 from finance_tool import tiles as customtiles
 from finance_tool.assistant import chat
+from finance_tool.assistant.context import overview as ai_overview
+from finance_tool.assistant.describe import describe
 from finance_tool.assistant.tools import TOOL_SPECS, WRITE_TOOLS, execute_tool
 from finance_tool.engine import audit as auditlog
 from finance_tool.engine import categories as cats
@@ -301,7 +303,7 @@ def _override_value(name: str, value: Any) -> Any:
 
 MAX_GOAL_TARGET = 1e12
 UNDO_SECONDS = 86400     # how long an approved AI change can still be undone
-UNDO_KEEP = 20           # how many undo records are kept
+UNDO_KEEP = 200          # how many undo records are kept
 UNDO_META = "ai_undo"    # the meta-table key the undo records are saved under
 _UNDO_COLLECTIONS = ("items", "accounts", "transactions", "rules", "goals", "tracker",
                      "people", "reviews", "notes", "custom_tiles")
@@ -395,6 +397,7 @@ class WebApp:
         self._layout_lock = threading.RLock()
         # One slow network job of each kind at a time; they run off the store thread.
         self._chat_lock = threading.Lock()
+        self._chat_stops: set[threading.Event] = set()   # one per chat request in flight
         self._classify_lock = threading.Lock()
         self._sync_lock = threading.Lock()
         self._seed()
@@ -505,7 +508,9 @@ class WebApp:
             "custom_tiles": [_jsonable(t) for t in store.doc.custom_tiles],
             "ai": {**status, "writes": store.settings.ai_writes,
                    "confirm": store.settings.ai_confirm,
-                   "proposals": [_jsonable(p) for p in store.doc.proposals]},
+                   "proposals": [_jsonable(p) | {"summary": describe(view, p.tool, p.args,
+                                                                     old_word="now")}
+                                 for p in store.doc.proposals]},
             "secrets": sources,
             "secrets_broken": sorted(secrets.broken),
             "secrets_plain": sorted(secrets.plaintext),
@@ -1658,9 +1663,17 @@ class WebApp:
         messages = self.store.doc.messages
         visible = [m for m in messages if m.role in {"user", "assistant", "tool"}]
         tail = visible[-limit:]
+        view = self.store.view()
+
+        def calls(m):
+            if m.role != "assistant":
+                return _jsonable(m.tool_calls)
+            return [_jsonable(c) | {"label": describe(view, c.get("name", ""), c.get("arguments"))}
+                    for c in m.tool_calls]
+
         return {"total": len(visible), "messages": [
             {"id": m.id, "role": m.role, "content": m.content, "thinking": m.thinking,
-             "tool_calls": _jsonable(m.tool_calls),
+             "tool_calls": calls(m),
              "at": m.created_at.isoformat() if m.created_at else None} for m in tail]}
 
     def chat_send(self, body: dict) -> dict:
@@ -1669,16 +1682,54 @@ class WebApp:
             raise ApiError(400, "A message is required.")
         # Request thread: the model's reply is awaited here, and only each step that touches
         # the ledger (reading it, running a tool, saving) goes to the store thread.
-        with self._chat_lock:
-            store = self.store
-            run = lambda fn: self._on_store(fn, store)  # noqa: E731
-            provider = run(self._provider)
-            try:
-                chat.send(store, message, provider=provider, today=self.today(),
-                          save=True, context=str(body.get("context") or ""), on_store=run)
-            except LLMError as exc:
-                raise ApiError(502, str(exc)) from exc
-            return run(lambda: self.chat_history({"limit": "60"}))
+        stop = threading.Event()
+        self._chat_stops.add(stop)
+        try:
+            with self._chat_lock:
+                store = self.store
+                run = lambda fn: self._on_store(fn, store)  # noqa: E731
+                provider = run(self._provider)
+
+                def around_write(tool, call_id, args, act):
+                    before, profile = _undo_rows(store), self._profile_state()
+                    label = describe(store.view(), tool, args, old_word="was")
+                    result = act()
+                    self._record_undo(tool, label, before, profile, call_id)
+                    return result
+
+                try:
+                    chat.send(store, message, provider=provider, today=self.today(),
+                              save=True, context=str(body.get("context") or ""),
+                              on_store=run, should_stop=stop.is_set,
+                              around_write=around_write)
+                except LLMError as exc:
+                    raise ApiError(502, str(exc)) from exc
+                return run(lambda: self.chat_history({"limit": "60"}))
+        finally:
+            self._chat_stops.discard(stop)
+
+    def chat_stop(self) -> dict:
+        for event in list(self._chat_stops):
+            event.set()
+        return {"ok": True}
+
+    def ai_overview(self) -> dict:
+        store = self.store
+        status = factory.provider_status(store, self.secrets())
+        profile = (self.data_dir / "profile.md")
+        text = profile.read_text(encoding="utf-8", errors="replace") if profile.exists() else ""
+        return ai_overview(store.view(), today=self.today()) | {
+            "local": chat.is_local(status.get("provider", ""), store.settings.ai_base_url or ""),
+            "profile": bool(text.strip()) and text.strip() != exports.PROFILE_TEMPLATE.strip()
+            and not chat.profile_is_external(store, text),
+        }
+
+    def ai_changes(self) -> dict:
+        now = time.time()
+        return {"changes": [
+            {"id": r["id"], "tool": r["tool"], "label": r.get("label") or r["tool"].replace("_", " "),
+             "at": r.get("at"), "call_id": r.get("call_id", "")}
+            for r in reversed(self._undo_records()) if r["expires"] > now]}
 
     def chat_clear(self) -> dict:
         count = chat.clear(self.store)
@@ -1715,23 +1766,16 @@ class WebApp:
     def proposal_approve(self, proposal_id: str) -> dict:
         entry = self._proposal(proposal_id)
         snapshot = self.store.revision("before-approve")
-        rows = _undo_rows(self.store)
+        rows, profile = _undo_rows(self.store), self._profile_state()
+        label = describe(self.store.view(), entry.tool, entry.args, old_word="was")
         result = json.loads(execute_tool(self.store, entry.tool, dict(entry.args or {}),
                                          today=self.today(), approved=True))
         if "error" in result:
             raise ApiError(400, str(result["error"]))
         self.store.doc.proposals.remove(entry)
         self.store.save()
-        undo_id = None
-        changes = _undo_diff(rows, _undo_rows(self.store))
-        if changes:
-            undo_id = new_id("undo")
-            now = time.time()
-            records = [r for r in self._undo_records() if r["expires"] > now]
-            records.append({"id": undo_id, "expires": now + UNDO_SECONDS,
-                            "tool": entry.tool, "changes": changes})
-            self._save_undo(records[-UNDO_KEEP:])
-        elif snapshot is not None:
+        undo_id = self._record_undo(entry.tool, label, rows, profile)
+        if undo_id is None and snapshot is not None:
             # No store rows changed (a profile or file write): only the whole-store
             # snapshot can undo it, and only while nothing else has changed.
             undo_id = new_id("undo")
@@ -1743,6 +1787,32 @@ class WebApp:
             # else has changed since this approval.
             queue[undo_id] = (snapshot, self.store.version, now + UNDO_SECONDS)
         return {"ok": True, "result": result, "undo_id": undo_id}
+
+    def _profile_state(self) -> dict:
+        """profile.md and its approval hash: the one thing a tool writes outside the store."""
+        path = self.data_dir / "profile.md"
+        # latin-1 round-trips any bytes, so an odd encoding cannot break an approval.
+        return {"text": path.read_bytes().decode("latin-1") if path.exists() else None,
+                "hash": self.store.settings.profile_hash}
+
+    def _record_undo(self, tool: str, label: str, before: dict, profile: dict,
+                     call_id: str = "") -> str | None:
+        """Keep what one assistant write changed, so it can be put back. None: no change."""
+        changes = _undo_diff(before, _undo_rows(self.store))
+        now_profile = self._profile_state()
+        if now_profile["text"] != profile["text"]:
+            changes.append({"c": "profile", "id": "profile.md", "op": "changed",
+                            "before": profile, "after": now_profile})
+        if not changes:
+            return None
+        undo_id = new_id("undo")
+        now = time.time()
+        records = [r for r in self._undo_records() if r["expires"] > now]
+        records.append({"id": undo_id, "expires": now + UNDO_SECONDS, "tool": tool,
+                        "label": label, "call_id": call_id, "changes": changes,
+                        "at": datetime.now().isoformat(timespec="seconds")})
+        self._save_undo(records[-UNDO_KEEP:])
+        return undo_id
 
     def _undo_records(self) -> list[dict]:
         row = self.store._conn.execute(
@@ -1759,7 +1829,10 @@ class WebApp:
         rows = _undo_rows(self.store)
         for ch in record["changes"]:
             now = rows.get((ch["c"], ch["id"]))
-            if ch["op"] == "created":
+            if ch["c"] == "profile":
+                bad = self._profile_state()["text"] != ch["after"]["text"]
+                what = "was edited"
+            elif ch["op"] == "created":
                 bad = now != ch["after"]
                 what = "was edited"
             elif ch["op"] == "changed":
@@ -1772,6 +1845,14 @@ class WebApp:
                 raise ApiError(409, f"{ch['c']} {ch['id']} {what} since the approval, so "
                                     "undoing would overwrite that; undo it by hand instead")
         for ch in record["changes"]:
+            if ch["c"] == "profile":
+                path = self.data_dir / "profile.md"
+                if ch["before"]["text"] is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(ch["before"]["text"].encode("latin-1"))
+                self.store.settings.profile_hash = ch["before"]["hash"]
+                continue
             cls = dbm.TABLES[ch["c"]][0]
             now = rows.get((ch["c"], ch["id"]))
             if ch["op"] == "created":
@@ -2089,6 +2170,9 @@ def _routes(app: WebApp) -> list[Route]:
         r("DELETE", "/api/chat", lambda m, q, b: app.chat_clear()),
         r("DELETE", "/api/chat/([^/]+)", lambda m, q, b: app.chat_delete(m[1])),
         r("POST", "/api/chat/truncate", lambda m, q, b: app.chat_truncate(b)),
+        r("POST", "/api/chat/stop", lambda m, q, b: app.chat_stop(), offstore=True),
+        r("GET", "/api/ai/overview", lambda m, q, b: app.ai_overview()),
+        r("GET", "/api/ai/changes", lambda m, q, b: app.ai_changes()),
         r("GET", "/api/ai/tools", lambda m, q, b: app.ai_tools()),
         r("POST", "/api/proposals/([^/]+)/approve", lambda m, q, b: app.proposal_approve(m[1])),
         r("POST", "/api/proposals/([^/]+)/reject", lambda m, q, b: app.proposal_reject(m[1])),
