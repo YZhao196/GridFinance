@@ -69,6 +69,7 @@ from finance_tool.store.entities import (
 )
 from finance_tool.store.secrets import SECRET_KEYS, load_secrets, save_secrets
 from finance_tool.store.store import Store, StoreChangedError, StoreError, new_id
+from finance_tool.words import plural
 
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -298,6 +299,7 @@ def _override_value(name: str, value: Any) -> Any:
     return value
 
 
+MAX_GOAL_TARGET = 1e12
 UNDO_SECONDS = 86400     # how long an approved AI change can still be undone
 UNDO_KEEP = 20           # how many undo records are kept
 UNDO_META = "ai_undo"    # the meta-table key the undo records are saved under
@@ -993,7 +995,7 @@ class WebApp:
             entity = codec.decode_dataclass(cls, merged)
             _check_types(entity)
             self._validate(table, entity)
-        except (TypeError, ValueError, KeyError, AttributeError) as exc:
+        except (TypeError, ValueError, KeyError, AttributeError, OverflowError) as exc:
             raise ApiError(400, f"That {table[:-1] if table.endswith('s') else table} "
                                 f"could not be read: {exc}") from exc
         if table == "items":
@@ -1073,6 +1075,8 @@ class WebApp:
                 raise ValueError(f"account {entity.account} does not exist")
         elif table == "goals" and entity.target < 0:
             raise ValueError("target cannot be negative")
+        elif table == "goals" and entity.target > MAX_GOAL_TARGET:
+            raise ValueError(f"target cannot be more than {MAX_GOAL_TARGET:,.0f}")
         elif table == "people" and not (entity.name or "").strip():
             raise ValueError("a person needs a name")
 
@@ -1151,7 +1155,7 @@ class WebApp:
                 self.store.mark_share_paid(row.occurrence.item_id, row.occurrence.date,
                                            person_id, True)
                 count += 1
-        self._commit("settle_up", person_id, f"{count} shares marked paid")
+        self._commit("settle_up", person_id, f"{plural(count, 'share')} marked paid")
         return {"settled": count}
 
     def track_charge(self, body: dict) -> dict:
@@ -1296,7 +1300,7 @@ class WebApp:
             if snapshot is not None:
                 self.store.restore(snapshot)  # never leave half a batch behind
             raise
-        self._commit("set_category", f"{done} transactions",
+        self._commit("set_category", plural(done, "transaction"),
                      next(iter(wanted.values())) if len(set(wanted.values())) == 1 else "")
         return {"updated": done}
 
@@ -1307,7 +1311,7 @@ class WebApp:
         self.store.doc.transactions[:] = [t for t in self.store.doc.transactions
                                           if t.id not in doomed]
         self.store.version += 1
-        self._commit("delete", f"{len(ids)} transactions")
+        self._commit("delete", plural(len(ids), "transaction"))
         return {"deleted": len(ids)}
 
     # ------------------------------------------------------------------ review
@@ -1393,7 +1397,7 @@ class WebApp:
             if item.suggested_category:
                 if review.resolve(self.store, item.id, item.suggested_category):
                     done += 1
-        self._commit("review_accept_all", "", f"{done} suggestions accepted")
+        self._commit("review_accept_all", "", f"{plural(done, 'suggestion')} accepted")
         return {"accepted": done, "open": review.open_count(self.store.view())}
 
     def suggestions(self) -> dict:
@@ -1678,7 +1682,7 @@ class WebApp:
 
     def chat_clear(self) -> dict:
         count = chat.clear(self.store)
-        self._commit("clear_chat", "", f"{count} messages")
+        self._commit("clear_chat", "", plural(count, "message"))
         return {"cleared": count}
 
     def chat_delete(self, message_id: str) -> dict:

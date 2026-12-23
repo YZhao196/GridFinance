@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type Row, type WidgetData } from "../api";
 import { Bars, Bullet, Diverging, Donut, Legend, LineChart, Spark, Stack, Timeline, SERIES, dataSig, useReveal } from "../components/charts";
 import { Banner, Button, Chip, DataGrid, Empty, Icon, IconButton, Markdown, Menu, ModeSeg, Proposals, Toggle, ask, type Col } from "../components/ui";
-import { EM, count, longDate, money, monthLabel, pct, shortDate, signClass, MINUS } from "../format";
+import { EM, count, longDate, money, monthLabel, pct, shortDate, signClass, MINUS, plural } from "../format";
 import { bandsFor, hPx } from "../grid";
 import { countTo } from "../motion";
 import { askAssistant, boot, closePop, errorText, openAssistant, openPop, openRef, page, refresh, run, selections, setPeriod, setSelection, setTileConfig, sheetFilter, toast, lens, anchor } from "../state";
@@ -208,7 +208,7 @@ function WeeklyPL({ data: d, h }: BodyProps) {
       <Diverging height={Math.max(80, hPx(h) - 110)}
         items={weeks.map((x) => ({ label: shortDate(x.start).split(" ")[0], up: x.income, down: x.expenses, tip: `${x.label}\nIn ${money(x.income)}\nOut ${money(x.expenses)}\nNet ${money(x.net, { sign: true })}` }))}
         onBar={(i) => setPeriod("week", weeks[i].start)} />
-      <div class="row" style={{ gap: 6, fontSize: 14 }}><span class="sec">Net</span><b>{money(d.value, { sign: true })}</b><span class="sec">over {weeks.length} weeks</span></div>
+      <div class="row" style={{ gap: 6, fontSize: 14 }}><span class="sec">Net</span><b>{money(d.value, { sign: true })}</b><span class="sec">over {plural(weeks.length, "week")}</span></div>
     </div>
   );
 }
@@ -273,14 +273,14 @@ function Goals({ data: d, hook, h, w, config }: BodyProps) {
         { key: "label", label: "Goal", render: (r: Row) => <span class="cell-item ell">{r.label}</span> },
         { key: "saved", label: "Saved", width: "84px", money: true, render: (r) => money(r.value, { compact: true, decimals: 0 }) },
         { key: "target", label: "Target", width: "84px", money: true, render: (r) => money(r.reference.target, { compact: true, decimals: 0 }) },
-        { key: "eta", label: "Done by", width: "84px", render: (r) => r.reference.eta ? `${monthLabel(r.reference.eta)} ${String(r.reference.eta).slice(0, 4)}` : EM },
+        { key: "eta", label: "Done by", width: "84px", render: (r) => r.reference.eta ? `${monthLabel(r.reference.eta)} ${String(r.reference.eta).slice(0, 4)}` : r.reference.months > 1200 ? "100+ yrs" : EM },
       ]} rows={rows.slice(0, rowsFit(h, 30, 20))} onRow={(r) => openRef(r.reference)} />
     );
   }
   const pctDone = Math.round((top.reference.progress ?? 0) * 100);
   return (
     <div class="col" style={{ gap: 8 }}>
-      <span class="label">{top.label}{top.reference.eta ? ` · ${monthLabel(top.reference.eta)} ${String(top.reference.eta).slice(0, 4)}` : ""}</span>
+      <span class="label">{top.label}{top.reference.eta ? ` · ${monthLabel(top.reference.eta)} ${String(top.reference.eta).slice(0, 4)}` : top.reference.months > 1200 ? " · 100+ years away" : ""}</span>
       <button class="link-btn" style={{ color: "var(--link)", fontSize: 26, fontWeight: 600, lineHeight: 1.15, textAlign: "left" }} onClick={() => openRef(top.reference)}>{pctDone}%</button>
       <div class="bar-track"><div class="bar-fill" style={{ width: `${Math.min(100, pctDone)}%`, background: "var(--link)" }} /></div>
       <span class="label">{money(top.value)} of {money(top.reference.target)}</span>
@@ -485,7 +485,7 @@ function People({ data: d, hook, h, w, config }: BodyProps) {
   rows.forEach((r) => r.reference.id && peopleCache.set(r.reference.id, r.label));
   const view = viewOf(hook, config);
   const b = bandsFor(w, h);
-  if (b.compact) return view === "roster" && rows[0] ? <div class="col" style={{ gap: 2 }}><span class="ell">{rows[0].label}</span><span class="mono">{money(rows[0].value)}</span><span class="label">{rows.length} people</span></div> : <Fig v={d.value} cls="micro" />;
+  if (b.compact) return view === "roster" && rows[0] ? <div class="col" style={{ gap: 2 }}><span class="ell">{rows[0].label}</span><span class="mono">{money(rows[0].value)}</span><span class="label">{plural(rows.length, "person", "people")}</span></div> : <Fig v={d.value} cls="micro" />;
   return (
     <div class="col" style={{ gap: 6, minHeight: 0 }}>
       {view !== "roster" && <><Fig v={d.value} cls="h3" /><div class="label">outstanding · {d.note}</div></>}
@@ -786,7 +786,7 @@ function AIChat({ h }: BodyProps) {
   const openTools = async () => {
     setToolsOpen((o) => !o);
     if (!tools) {
-      try { setTools((await api.get<{ tools: typeof tools }>("/api/ai/tools")).tools); } catch (e) { toast(errorText(e)); }
+      try { setTools((await api.get<{ tools: typeof tools }>("/api/ai/tools")).tools); } catch (e) { toast(errorText(e), undefined, true); }
     }
   };
   const setTool = async (name: string, on: boolean) => {
@@ -796,11 +796,11 @@ function AIChat({ h }: BodyProps) {
   };
   const truncate = async (id: string) => {
     try { return (await api.post<{ messages: ChatMsg[] }>("/api/chat/truncate", { from: id })).messages; }
-    catch (e) { toast(errorText(e)); return null; }
+    catch (e) { toast(errorText(e), undefined, true); return null; }
   };
   const removeMessage = async (id: string) => {
     try { setMsgs((await api.del<{ messages: ChatMsg[] }>(`/api/chat/${id}`)).messages); }
-    catch (e) { toast(errorText(e)); }
+    catch (e) { toast(errorText(e), undefined, true); }
   };
   const editMessage = async (m: ChatMsg) => {
     const left = await truncate(m.id);

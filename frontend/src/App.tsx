@@ -6,7 +6,7 @@ import { TipHost } from "./components/charts";
 import { desktop, initDesktop, maximized, resizable } from "./desktop";
 import { Notifications, PageHead, Palette, Rail, Teach, Topbar, paletteOpen, railCollapsed, renaming } from "./Shell";
 import {
-  activeId, boot, closePop, confirmation, editing, fatal, init, loading, loadTiles, openAssistant, openPop, page, popouts, redoLayout, refresh, selections, setSelection, toast, errorText, undoLayout,
+  activeId, boot, closeAll, confirmation, editing, fatal, init, loading, loadTiles, openAssistant, openPop, page, popouts, redoLayout, refresh, requestClose, selections, setSelection, toast, errorText, undoLayout,
 } from "./state";
 import { checkForUpdate, openUpdate, update } from "./updates";
 import { ChatPop } from "./surfaces/Chat";
@@ -28,8 +28,8 @@ function useKeyboard() {
     const onKey = (e: KeyboardEvent) => {
       const ctrl = e.ctrlKey || e.metaKey;
       const typing = e.target instanceof Element && !!e.target.closest("input, textarea, select, [contenteditable]");
-      if (ctrl && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); popouts.value = []; paletteOpen.value = "commands"; return; }
-      if (ctrl && !e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); popouts.value = []; paletteOpen.value = "search"; return; }
+      if (ctrl && !e.shiftKey && e.key.toLowerCase() === "k") { e.preventDefault(); closeAll(() => (paletteOpen.value = "commands")); return; }
+      if (ctrl && !e.shiftKey && e.key.toLowerCase() === "f") { e.preventDefault(); closeAll(() => (paletteOpen.value = "search")); return; }
       if (ctrl && !e.shiftKey && e.key.toLowerCase() === "e") { e.preventDefault(); if (page.value === "canvas") editing.value = !editing.value; return; }
       if (ctrl && e.key === ".") { e.preventDefault(); const bell = document.getElementById("bell"); bell?.focus(); bell?.click(); return; }
       if (ctrl && e.shiftKey && e.key.toLowerCase() === "c") { e.preventDefault(); openAssistant(); return; }
@@ -40,7 +40,7 @@ function useKeyboard() {
         // Escape unwinds one layer at a time: popout, then filter, then edit mode (§7).
         if (paletteOpen.value) paletteOpen.value = false;
         else if (renaming.value) renaming.value = false;
-        else if (popouts.value.length) closePop();
+        else if (popouts.value.length) requestClose();
         else if (Object.keys(selections.value).length) { for (const k of Object.keys(selections.value)) setSelection(k, null); }
         else if (editing.value) editing.value = false;
       }
@@ -140,7 +140,7 @@ function useFeedPoll() {
         if (r.ok) lastFailure = "";
         else if (r.text !== lastFailure) {
           lastFailure = r.text; // one toast per distinct failure, not one per tick
-          toast(r.reconnect ? `Feeds: reconnect required. ${r.text}` : `Feeds: ${r.text}`);
+          toast(r.reconnect ? `Feeds: reconnect required. ${r.text}` : `Feeds: ${r.text}`, undefined, true);
         }
         if (r.imported > 0) { await refresh(); if (r.ok) toast(`Feeds: ${r.text}`); }
       } catch { /* a failed refresh is retried on the next tick */ }

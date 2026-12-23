@@ -6,7 +6,7 @@ import { desktop, maximized } from "./desktop";
 import { iconForName, type IconName } from "./icons";
 import { matchIndexes, shortDate } from "./format";
 import {
-  layoutHistory, undoLayout, active, activeId, alerts, anchor, boot, canvases, closeKind, closePop, editing, lens, openAssistant, openPop, openRef, page, period, popouts, refresh, run, selectCanvas, selections,
+  layoutHistory, undoLayout, active, activeId, alerts, anchor, boot, canvases, closeAll, closeKind, editing, lens, openAssistant, openPop, openRef, page, period, popouts, refresh, requestClose, run, selectCanvas, selections,
   setPeriod, setSelection, stepPeriod, toast, errorText, type Pop,
 } from "./state";
 
@@ -131,7 +131,7 @@ export function Topbar() {
         <b title={page.value === "canvas" ? c?.name : undefined}>{page.value === "canvas" ? c?.name ?? "Dashboard" : pageLabel(page.value)}</b>
       </div>
       <div class="topbar-spacer" />
-      <button class="search-trigger" aria-label="Search (Ctrl+F)" onClick={() => { popouts.value = []; paletteOpen.value = "search"; }}>
+      <button class="search-trigger" aria-label="Search (Ctrl+F)" onClick={() => { closeAll(() => (paletteOpen.value = "search")); }}>
         <Icon name="search" size={16} /><span>Search or jump to</span><kbd>Ctrl+F</kbd>
       </button>
       <IconButton icon="chat" label="Assistant (Ctrl+Shift+C)" onClick={() => openAssistant()} />
@@ -241,7 +241,7 @@ export function Bell() {
     <button class="icon-btn bell-btn" id="bell" data-pop-trigger="1" aria-label={n ? `Notifications, ${n} need attention` : "Notifications"} title="Notifications (Ctrl+.)"
       onClick={(e) => {
         if (popouts.value.some((p) => p.kind === "notifications" && !p.closing)) { closeKind("notifications"); return; }
-        for (const p of popouts.value) if (p.kind !== "notifications") closePop(p.id);
+        for (const p of popouts.value) if (p.kind !== "notifications") requestClose(p.id);
         openPop("notifications", {}, e.currentTarget as HTMLElement);
       }}>
       <Icon name="bell" size={16} />{n > 0 && <span class="badge">{n > 9 ? "9+" : n}</span>}
@@ -312,7 +312,7 @@ export function Palette() {
   }, [mode]);
   useEffect(() => {
     if (mode !== "search" || q.trim().length < 2) { setHits([]); return; }
-    const t = setTimeout(async () => { try { setHits((await api.get<{ rows: any[] }>(`/api/search?q=${encodeURIComponent(q)}`)).rows); setHl(0); } catch (e) { toast(errorText(e)); } }, 120);
+    const t = setTimeout(async () => { try { setHits((await api.get<{ rows: any[] }>(`/api/search?q=${encodeURIComponent(q)}`)).rows); setHl(0); } catch (e) { toast(errorText(e), undefined, true); } }, 120);
     return () => clearTimeout(t);
   }, [q, mode]);
   if (!mode) return null;

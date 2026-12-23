@@ -32,6 +32,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from finance_tool.engine import importers as imp
 from finance_tool.engine import sync
 from finance_tool.engine.sync import FetchResult, RemoteAccount, RemoteTransaction
+from finance_tool.words import plural
 
 MAX_SHEET_BYTES = 8 * 1024 * 1024
 DEFAULT_TIMEOUT = 25.0
@@ -312,7 +313,7 @@ def _import_sheet(store, response, current, *, today, include_pending, imported_
     fetched = build_fetch(store, rows, include_pending=include_pending)
     warnings = list(fetched.warnings)
     if unreadable:
-        warnings.append(f"{unreadable} sheet row(s) could not be read")
+        warnings.append(f"{plural(unreadable, 'sheet row')} could not be read")
     if not rows:
         warnings.append("the sheet has no transaction rows")
     fetched = replace(fetched, warnings=warnings)

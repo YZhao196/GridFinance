@@ -717,7 +717,8 @@ details.disc pre {
   font-size: var(--fs-xs); color: var(--muted); pointer-events: auto;
   animation: gf-rise var(--dur-base) var(--ease);
 }
-.toast > span { min-width: 0; overflow-wrap: anywhere; }
+.toast > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toast .icon-btn { flex: none; width: 18px; height: 18px; }
 .toast .link-btn { flex: none; color: var(--fg); text-decoration: underline; }
 .banner {
   display: flex; align-items: flex-start; gap: 10px;

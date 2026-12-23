@@ -53,6 +53,7 @@ def layout_stamp() -> str:
     """
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 from finance_tool.store.migrations import SCHEMA_VERSION
+from finance_tool.words import plural
 
 E = TypeVar("E")
 
@@ -404,7 +405,7 @@ class Store:
         if added:
             self.notes.append(
                 f"the store was upgraded to schema v{dbm.SCHEMA_VERSION} "
-                f"({len(added)} column(s) added); a copy of the previous state is in "
+                f"({plural(len(added), 'column')} added); a copy of the previous state is in "
                 "data/backups/.")
 
     def _recover_database(self, exc: Exception) -> sqlite3.Connection:

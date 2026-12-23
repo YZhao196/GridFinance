@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, qs, type Txn } from "../api";
 import { Banner, Button, Chip, Empty, Icon, Select, ask } from "../components/ui";
-import { EM, longDate, money, shortDate, signClass } from "../format";
+import { EM, longDate, money, shortDate, signClass, plural } from "../format";
 import { boot, errorText, openPop, openRef, refresh, sheetFilter, toast } from "../state";
 import { buildXlsx } from "../xlsx";
 
@@ -70,8 +70,8 @@ export function SheetsPage() {
       const a = document.createElement("a"); a.href = url; a.download = `gridfinance-transactions-${boot.value?.today ?? "export"}.xlsx`;
       document.body.appendChild(a); a.click();
       setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 500);
-      toast(all.rows.length < all.total ? `Exported ${all.rows.length} of ${all.total} rows to Excel` : `Exported ${all.rows.length} rows to Excel`);
-    } catch (e) { toast(errorText(e)); }
+      toast(all.rows.length < all.total ? `Exported ${all.rows.length} of ${all.total} rows to Excel` : `Exported ${plural(all.rows.length, "row")} to Excel`);
+    } catch (e) { toast(errorText(e), undefined, true); }
   };
   const sortBy = (key: string) => setSort((s) => (s.key === key ? { key, dir: s.dir === "asc" ? "desc" : "asc" } : { key, dir: key === "date" || key === "amount" ? "desc" : "asc" }));
   const accName = (id: string) => boot.value?.accounts.find((a) => a.id === id)?.name ?? EM;
@@ -88,12 +88,12 @@ export function SheetsPage() {
     await refresh();
   };
   const commit = async (changes: Change[], message = "Saved") => {
-    try { await apply(changes, "to"); undo.current.push(changes); redo.current = []; toast(message); } catch (e) { toast(errorText(e)); }
+    try { await apply(changes, "to"); undo.current.push(changes); redo.current = []; toast(message); } catch (e) { toast(errorText(e), undefined, true); }
   };
   const step = async (from: Change[][], to: Change[][], dir: "from" | "to", label: string) => {
     const changes = from.pop();
     if (!changes) return;
-    try { await apply(changes, dir); to.push(changes); toast(label); } catch (e) { toast(errorText(e)); }
+    try { await apply(changes, dir); to.push(changes); toast(label); } catch (e) { toast(errorText(e), undefined, true); }
   };
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
@@ -113,7 +113,7 @@ export function SheetsPage() {
     const ids = [...picked];
     if (!ids.length) return;
     ask(`Delete ${ids.length} transaction${ids.length === 1 ? "" : "s"}?`, rows.filter((r) => picked.has(r.id)).slice(0, 3).map((r) => r.description).join(", ") + (ids.length > 3 ? ` and ${ids.length - 3} more` : "") + ". This cannot be undone, but the store keeps a revision first.", "Delete", async () => {
-      try { await api.post("/api/transactions/delete", { ids }); setPicked(new Set()); await refresh(); toast(`${ids.length} deleted`); } catch (e) { toast(errorText(e)); }
+      try { await api.post("/api/transactions/delete", { ids }); setPicked(new Set()); await refresh(); toast(`${ids.length} deleted`); } catch (e) { toast(errorText(e), undefined, true); }
     }, true);
   };
   useEffect(() => {
@@ -148,7 +148,7 @@ export function SheetsPage() {
       </div>
       <div class="toolbar sheets-actions">
         <span class="grow" />
-        {res && <span class="mono label" style={{ color: "var(--text-meta)" }}>{res.total} transactions · net {money(res.sum, { sign: true })}</span>}
+        {res && <span class="mono label" style={{ color: "var(--text-meta)" }}>{plural(res.total, "transaction")} · net {money(res.sum, { sign: true })}</span>}
         <Button onClick={() => openPop("import", {})}>Import</Button>
         <Button kind="primary" onClick={exportCsv}><Icon name="download" size={16} />Export to Excel</Button>
       </div>

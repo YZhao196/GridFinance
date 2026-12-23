@@ -12,6 +12,7 @@ from datetime import date, datetime
 from typing import Any, Iterable
 
 from finance_tool.store.store import StoreView
+from finance_tool.words import plural
 
 ITEM = "item"
 TRANSACTION = "transaction"
@@ -202,7 +203,7 @@ def _goals(view: StoreView, query: str) -> list[Result]:
 def _consumables(view: StoreView, query: str) -> list[Result]:
     return [
         Result(kind=CONSUMABLE, id=item.id, title=item.name,
-               subtitle=f"{item.quantity:g} uses at {item.per_use_amount:,.2f}",
+               subtitle=f"{plural(item.quantity, 'use')} at {item.per_use_amount:,.2f}",
                score=score, target={"kind": CONSUMABLE, "id": item.id})
         for item in view.tracker
         if (score := match_score(item.name, query)) is not None
@@ -226,7 +227,7 @@ def _rules(view: StoreView, query: str) -> list[Result]:
 def _canvases(view: StoreView, query: str) -> list[Result]:
     return [
         Result(kind=CANVAS, id=canvas.id, title=canvas.name,
-               subtitle=f"{len(canvas.widgets)} widgets",
+               subtitle=plural(len(canvas.widgets), "widget"),
                score=score, target={"kind": CANVAS, "id": canvas.id},
                recency=float(len(canvas.widgets)))
         for canvas in view.settings.canvases

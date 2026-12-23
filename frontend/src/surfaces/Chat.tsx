@@ -79,7 +79,7 @@ export function ChatPop({ pop }: { pop: Pop }) {
   const stop = () => stopRef.current?.abort();
   const copyAll = () => {
     const text = msgs.map((m) => `${m.role === "user" ? "You" : "Assistant"}: ${m.content}`).join("\n\n");
-    navigator.clipboard?.writeText(text).then(() => toast("Copied"), () => toast("Could not copy"));
+    navigator.clipboard?.writeText(text).then(() => toast("Copied"), () => toast("Could not copy", undefined, true));
   };
   useEffect(() => {
     if (pop.props?.autosend && pop.props?.prompt && !sentAuto.current && ready) { sentAuto.current = true; send(pop.props.prompt); }
@@ -112,7 +112,7 @@ export function ChatPop({ pop }: { pop: Pop }) {
         <div ref={endRef} />
       </div>
       <div class="composer">
-        <textarea rows={1} value={draft} disabled={!ready || busy} aria-label="Message" placeholder={ready ? "Ask anything. Enter sends, Shift+Enter adds a line." : (ai?.reason ?? "No provider is configured.")}
+        <textarea rows={1} data-dirty={(!busy && !!draft.trim() && draft !== pop.props?.prompt) || undefined} value={draft} disabled={!ready || busy} aria-label="Message" placeholder={ready ? "Ask anything. Enter sends, Shift+Enter adds a line." : (ai?.reason ?? "No provider is configured.")}
           onInput={(e) => { const t = e.target as HTMLTextAreaElement; setDraft(t.value); t.style.height = "auto"; t.style.height = Math.min(160, t.scrollHeight) + "px"; }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(draft); return; }

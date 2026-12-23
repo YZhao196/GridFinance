@@ -19,7 +19,7 @@ export function NotesEditor({ compact, focusId }: { compact?: boolean; version?:
       rows.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title));
       setNotes(rows);
       setCur((c) => select ?? (c && rows.some((r) => r.id === c) ? c : rows[0].id));
-    } catch (e) { toast(errorText(e)); }
+    } catch (e) { toast(errorText(e), undefined, true); }
   };
   useEffect(() => { load(focusId); }, []);
   if (!notes) return <div class="tile-nodata"><span class="spin" /></div>;
@@ -28,7 +28,7 @@ export function NotesEditor({ compact, focusId }: { compact?: boolean; version?:
     setNotes((ns) => ns!.map((n) => (n.id === id ? { ...n, ...body } : n)));
     try {
       if (id === DRAFT) { const n = await api.post<Note>("/api/e/notes", { title: "Untitled", body: "", order: 0, ...body }); await load(n.id); refresh(); return; }
-      await api.put(`/api/e/notes/${id}`, body); if (reload) await load(); refresh(); } catch (e) { toast(errorText(e)); }
+      await api.put(`/api/e/notes/${id}`, body); if (reload) await load(); refresh(); } catch (e) { toast(errorText(e), undefined, true); }
   };
   const add = async () => { const n = await api.post<Note>("/api/e/notes", { title: "Untitled", body: "", order: notes.length }); await load(n.id); setPreview(false); };
   const del = (n: Note) => ask("Delete this note?", `"${n.title || "Untitled"}" and its text will be deleted.`, "Delete note", async () => { if (n.id !== DRAFT) await api.del(`/api/e/notes/${n.id}`); await load(); refresh(); }, true);

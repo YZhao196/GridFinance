@@ -28,6 +28,7 @@ from finance_tool.engine import shared as shr
 from finance_tool.engine import tracker as trk
 from finance_tool.hooks import scope as tile_scope
 from finance_tool.hooks.types import Hook, HookContext, Row, WidgetData, widget_data
+from finance_tool.words import plural
 
 HOOKS: dict[str, Hook] = {}
 
@@ -229,7 +230,7 @@ def due_soon(ctx: HookContext, config: dict) -> WidgetData | None:
     return widget_data(
         -sum(occ.amount for occ in overdue),
         rows=rows,
-        note=f"{len(overdue)} overdue · {len(upcoming)} due in {soon_days} days",
+        note=f"{len(overdue)} overdue · {len(upcoming)} due in {plural(soon_days, 'day')}",
         overdue_count=len(overdue),
         overdue_amount=sum(occ.amount for occ in overdue),
         due_soon_count=len(upcoming),
@@ -268,8 +269,10 @@ def _goal_detail(projection) -> str:
         return f"{saved} · complete"
     if projection.eta is not None:
         return f"{saved} · {projection.eta:%b %Y}"
+    if projection.beyond_horizon:
+        return f"{saved} · {gl.TOO_FAR}"
     if projection.months:
-        return f"{saved} · {projection.months} months needed"
+        return f"{saved} · {plural(projection.months, 'month')} needed"
     return f"{saved} · not on track"
 
 
@@ -281,7 +284,7 @@ def cost_summary(ctx: HookContext, config: dict) -> WidgetData | None:
         return None
     return widget_data(
         subs.monthly,
-        note=f"{subs.count} subscriptions",
+        note=plural(subs.count, "subscription"),
         count=subs.count,
         yearly=subs.yearly,
         owed=owed.total,
@@ -350,7 +353,7 @@ def subscription_list(ctx: HookContext, config: dict) -> WidgetData | None:
                            "outstanding": row.outstanding, "shares": dict(row.shares)})
             for row in rows
         ],
-        note=f"{len(rows)} shared occurrences",
+        note=plural(len(rows), "shared occurrence"),
     )
 
 
@@ -363,7 +366,7 @@ def uncategorised_review(ctx: HookContext, config: dict) -> WidgetData | None:
     suggestions = cat.suggest_rules(ctx.store, min_occurrences=2, limit=6)
     rows = [
         Row(label=suggestion.label, value=-suggestion.total,
-            detail=f"{suggestion.occurrences} transactions",
+            detail=plural(suggestion.occurrences, "transaction"),
             reference={"kind": "suggestion", "merchant": suggestion.merchant,
                        "category": suggestion.category, "tags": list(suggestion.tags),
                        "ids": list(suggestion.transaction_ids)})
@@ -439,7 +442,7 @@ def renewal_timeline(ctx: HookContext, config: dict) -> WidgetData | None:
         renewals=[{"date": occ.date, "name": occ.name, "amount": occ.amount,
                    "subscription": occ.subscription, "item_id": occ.item_id}
                   for occ in renewals],
-        note=f"next {horizon_days} days",
+        note=f"next {plural(horizon_days, 'day')}",
         days=horizon_days,
         total=sum(occ.amount for occ in renewals),
     )
@@ -461,7 +464,7 @@ def untracked_charges(ctx: HookContext, config: dict) -> WidgetData | None:
                            "ids": list(charge.transaction_ids)})
             for charge in found.charges[:6]
         ],
-        note=f"{found.count} recurring charges not in the ledger",
+        note=f"{plural(found.count, 'recurring charge')} not in the ledger",
         yearly=found.yearly_total,
     )
 
@@ -477,7 +480,7 @@ def people_roster(ctx: HookContext, config: dict) -> WidgetData | None:
         rows=[
             Row(label=balance.person.name, value=balance.outstanding,
                 detail=(f"{balance.settled:,.2f} settled of {balance.owed:,.2f}"
-                        if balance.settled else f"{balance.occurrences} occurrences"),
+                        if balance.settled else plural(balance.occurrences, "occurrence")),
                 reference={"kind": "person", "id": balance.person.id,
                            "owed": balance.owed, "settled": balance.settled,
                            "oldest": balance.oldest})
@@ -496,7 +499,7 @@ def consumables(ctx: HookContext, config: dict) -> WidgetData | None:
     annual = trk.tracker_annualised_spend(items, ctx.today)
     rows = []
     for cost in costs:
-        detail = (f"{cost.quantity:g} uses · {cost.per_use:,.2f} each"
+        detail = (f"{plural(cost.quantity, 'use')} · {cost.per_use:,.2f} each"
                   if cost.quantity else f"{cost.per_use:,.2f} each")
         if cost.per_year:
             detail += f" · {cost.per_year:,.0f}/year"
@@ -590,7 +593,7 @@ def metric_strip(ctx: HookContext, config: dict) -> WidgetData | None:
              "value": window.avg_savings_rate, "series": [], "sign": None, "unit": "share"},
         ],
         months=window.months,
-        note=f"over {window.months} months",
+        note=f"over {plural(window.months, 'month')}",
     )
 
 
@@ -690,7 +693,7 @@ def month_table(ctx: HookContext, config: dict) -> WidgetData | None:
                            "actual_net": p.actual_net, "deviation": p.deviation})
             for p in reversed(points)
         ],
-        note=f"{len(points)} months",
+        note=plural(len(points), "month"),
     )
 
 
@@ -800,7 +803,7 @@ def cumulative_savings(ctx: HookContext, config: dict) -> WidgetData | None:
         running,
         series=series,
         labels=[point.label for point in points],
-        note=f"over {len(points)} months",
+        note=f"over {plural(len(points), 'month')}",
     )
 
 
@@ -815,7 +818,7 @@ def savings_record(ctx: HookContext, config: dict) -> WidgetData | None:
         found.total,
         records=[
             {"key": "total", "label": "Total saved", "value": found.total,
-             "when": f"over {found.months} months"},
+             "when": f"over {plural(found.months, 'month')}"},
             {"key": "average", "label": "Average", "value": found.average,
              "when": "per month"},
             {"key": "best", "label": "Best month", "value": found.best,
@@ -823,7 +826,7 @@ def savings_record(ctx: HookContext, config: dict) -> WidgetData | None:
             {"key": "positive", "label": "Months tracked", "value": found.months_positive,
              "when": f"of {found.months}", "count": True},
         ],
-        note=f"{found.months} months tracked",
+        note=f"{plural(found.months, 'month')} tracked",
         months=found.months,
     )
 
@@ -939,7 +942,7 @@ def audit_log(ctx: HookContext, config: dict) -> WidgetData:
                            "action": entry.action, "target": entry.target})
             for entry in entries
         ],
-        note=f"{len(entries)} recent changes",
+        note=plural(len(entries), "recent change"),
         entries=len(entries),
     )
 
@@ -957,7 +960,7 @@ def accounts_overview(ctx: HookContext, config: dict) -> WidgetData:
             account.masked,
             account.currency,
             f"as of {account.balance_as_of.isoformat()}" if account.balance_as_of else "",
-            f"{counts.get(account.id, 0)} transactions",
+            plural(counts.get(account.id, 0), "transaction"),
         ) if part]
         rows.append(Row(label=account.name or account.id, value=account.balance,
                         detail=" · ".join(parts),
@@ -1040,7 +1043,7 @@ def rules_overview(ctx: HookContext, config: dict) -> WidgetData:
         detail = " · ".join(part for part in (
             rule.category,
             rule.match_type,
-            f"{rule.hit_count} hits",
+            plural(rule.hit_count, "hit"),
             "" if rule.active else "off",
         ) if part)
         rows.append(Row(label=rule.name or rule.match, value=None, detail=detail,
@@ -1101,7 +1104,7 @@ def upcoming_expenses(ctx: HookContext, config: dict) -> WidgetData:
     ]
     total = sum(occurrence.amount for occurrence in occurrences)
     return widget_data(total, rows=rows, sign=-1,
-                       note=f"{len(rows)} in the next {days} days", days=days)
+                       note=f"{len(rows)} in the next {plural(days, 'day')}", days=days)
 
 
 @hook("ai_insight")
@@ -1213,6 +1216,9 @@ def ai_goal_coach(ctx: HookContext, config: dict) -> WidgetData:
     for projection in projections[:8]:
         if projection.complete:
             detail = "complete"
+        elif projection.beyond_horizon:
+            detail = (f"{projection.saved:,.0f} of {projection.target:,.0f} · "
+                      f"{gl.TOO_FAR}")
         elif projection.eta is not None:
             detail = (f"{projection.saved:,.0f} of {projection.target:,.0f} · "
                       f"{projection.eta:%b %Y} · {projection.monthly:,.0f}/mo")
@@ -1256,7 +1262,7 @@ def ai_renewal_advisor(ctx: HookContext, config: dict) -> WidgetData:
                    if (getattr(occurrence.definition, "category", "") or "")
                    in overlapping)
     return widget_data(total, rows=rows, sign=-1,
-                       note=f"{len(renewals)} renewals · {overlaps} overlapping"
+                       note=f"{plural(len(renewals), 'renewal')} · {overlaps} overlapping"
                        if renewals else "nothing due in the next 60 days",
                        renewals=len(renewals), overlapping=overlaps)
 

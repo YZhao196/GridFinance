@@ -34,6 +34,7 @@ from finance_tool.engine.importers import (
     parse_amount,
     parse_date,
 )
+from finance_tool.words import plural
 
 
 # ------------------------------------------------------------------------ CAMT.053
@@ -289,7 +290,8 @@ def parse_camt053(text: str, *, source: str = "camt053") -> ParseResult:
 
     if foreign_skips:
         warnings.append(
-            f"{foreign_skips} entries were in a different currency and were skipped")
+            f"{plural(foreign_skips, 'entry was', 'entries were')} in a different currency and "
+            f"{'was' if foreign_skips == 1 else 'were'} skipped")
 
     for statement in omitted:
         for entry in statement.findall("Ntry"):
@@ -586,9 +588,9 @@ def parse_pdf(data: bytes, *, source: str = "pdf") -> ParseResult:
         with pdfplumber.open(io.BytesIO(data)) as pdf:
             total = len(pdf.pages)
             if total > PDF_MAX_PAGES:
-                warnings.append(f"read the first {PDF_MAX_PAGES} of {total} page(s)")
+                warnings.append(f"read the first {PDF_MAX_PAGES} of {plural(total, 'page')}")
             else:
-                warnings.append(f"read {total} page(s)")
+                warnings.append(f"read {plural(total, 'page')}")
             for index, page in enumerate(pdf.pages):
                 if index >= PDF_MAX_PAGES:
                     break

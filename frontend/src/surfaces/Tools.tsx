@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { api } from "../api";
 import { Banner, Busy, Button, Check, Chip, Empty, Markdown, Popout, PopBody, Select, ask } from "../components/ui";
 import { EM, money, plural, shortDate } from "../format";
-import { boot, closePop, errorText, refresh, toast, type Pop } from "../state";
+import { boot, errorText, refresh, toast, type Pop } from "../state";
 
 // ---- transfers --------------------------------------------------------------------------------
 
@@ -20,7 +20,7 @@ export function TransfersPop({ pop }: { pop: Pop }) {
   };
   useEffect(() => { scan(); }, []);
   const chosen = (rows ?? []).filter((p) => pick.has(key(p)));
-  const file = () => ask(`File ${chosen.length} transfers?`, "They will be excluded from spending and income.", "File transfers", async () => {
+  const file = () => ask(`File ${plural(chosen.length, "transfer")}?`, "They will be excluded from spending and income.", "File transfers", async () => {
     try { const r = await api.post<{ filed: number }>("/api/transfers", { pairs: chosen.map((p) => ({ debit_id: p.debit_id, credit_id: p.credit_id })) }); setFiled(r.filed); await refresh(); toast(`${r.filed} filed`); scan(); } catch (e) { setErr(errorText(e)); }
   });
   const eligible = (rows ?? []).filter((p) => !p.protected);
@@ -44,10 +44,12 @@ export function TransfersPop({ pop }: { pop: Pop }) {
 
 // ---- SQL console ------------------------------------------------------------------------------
 
+const SQL_START = "SELECT category, ROUND(SUM(amount), 2) AS total\nFROM transactions\nGROUP BY category\nORDER BY total";
+
 export function SqlPop({ pop }: { pop: Pop }) {
   const [schema, setSchema] = useState<{ name: string; columns: string[] }[]>([]);
   const [open, setOpen] = useState<Set<string>>(new Set());
-  const [sql, setSql] = useState("SELECT category, ROUND(SUM(amount), 2) AS total\nFROM transactions\nGROUP BY category\nORDER BY total");
+  const [sql, setSql] = useState(SQL_START);
   const [res, setRes] = useState<{ columns: string[]; rows: any[]; count: number; ms: number } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [limit, setLimit] = useState("200");
@@ -79,7 +81,7 @@ export function SqlPop({ pop }: { pop: Pop }) {
           <div class="label" style={{ padding: "8px 16px" }}>Click inserts a name. Double-click opens columns.</div>
         </aside>
         <div class="sql-main">
-          <textarea ref={ta} class="txt code" rows={8} value={sql} aria-label="SQL" spellcheck={false} onInput={(e) => setSql((e.target as HTMLTextAreaElement).value)}
+          <textarea ref={ta} data-dirty={sql !== SQL_START || undefined} class="txt code" rows={8} value={sql} aria-label="SQL" spellcheck={false} onInput={(e) => setSql((e.target as HTMLTextAreaElement).value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); exec(); }
               // Plain Tab must leave the editor (no keyboard trap); Ctrl+] indents instead.
@@ -100,7 +102,7 @@ export function SqlPop({ pop }: { pop: Pop }) {
                 <tbody>{res.rows.map((r, i) => <tr key={i}>{res.columns.map((c) => <td key={c} class={typeof r[c] === "number" ? "num" : ""}>{r[c] === null ? EM : String(r[c])}</td>)}</tr>)}</tbody></table>
             )) : <Empty>Run a query to see rows. Only SELECT and WITH are accepted.</Empty>}
           </div>
-          <div class="label">{res ? `${res.count} rows · ${res.ms}ms · limit ${limit}${res.count >= Number(limit) ? " · more rows exist" : ""}` : "Ready"}</div>
+          <div class="label">{res ? `${plural(res.count, "row")} · ${res.ms}ms · limit ${limit}${res.count >= Number(limit) ? " · more rows exist" : ""}` : "Ready"}</div>
         </div>
       </div>
     </Popout>
@@ -113,18 +115,16 @@ export function ProfilePop({ pop }: { pop: Pop }) {
   const [text, setText] = useState<string | null>(null);
   const [saved, setSaved] = useState("");
   const [preview, setPreview] = useState(false);
-  const [confirm, setConfirm] = useState(false);
   const [external, setExternal] = useState(false);
   useEffect(() => { api.get<{ text: string; external_change?: boolean }>("/api/profile").then((r) => { setText(r.text); setSaved(r.text); setExternal(!!r.external_change); }); }, []);
   const dirty = text !== null && text !== saved;
-  const close = () => (dirty && !confirm ? setConfirm(true) : closePop(pop.id));
   return (
-    <Popout title="Assistant profile" id={pop.id} width={560} height={480} onClose={close}
-      foot={confirm ? <><span class="grow">Discard changes?</span><Button kind="ghost" onClick={() => setConfirm(false)}>Keep editing</Button><Button kind="danger" onClick={() => closePop(pop.id)}>Discard</Button></>
-        : <><Button kind="ghost" onClick={() => setPreview(!preview)}>{preview ? "Edit" : "Preview"}</Button><span class="grow" /><Button kind="primary" disabled={!dirty && !external} onClick={async () => { await api.put("/api/profile", { text }); setSaved(text!); setExternal(false); await refresh(); toast("Profile saved"); }}>{external ? "Approve and save" : "Save"}</Button></>}>
+    <Popout title="Assistant profile" id={pop.id} width={560} height={480}
+      foot={<><Button kind="ghost" onClick={() => setPreview(!preview)}>{preview ? "Edit" : "Preview"}</Button><span class="grow" /><Button kind="primary" disabled={!dirty && !external} onClick={async () => { await api.put("/api/profile", { text }); setSaved(text!); setExternal(false); await refresh(); toast("Profile saved"); }}>{external ? "Approve and save" : "Save"}</Button></>}>
       <PopBody style={{ flex: 1 }}>
+        {dirty && <span hidden data-dirty />}
         {external && <Banner kind="warn">This file was changed outside GridFinance. The assistant ignores it until you review and save it here.</Banner>}
-        {text === null ? <Busy>Loading</Busy> : preview ? <Markdown text={text} /> : <textarea class="txt code" style={{ flex: 1, minHeight: 280 }} aria-label="Profile" value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} />}
+        {text === null ? <Busy>Loading</Busy> : preview ? <Markdown text={text} /> : <textarea class="txt code" style={{ flex: 1, minHeight: 280 }} aria-label="Profile" data-dirty={dirty || undefined} value={text} onInput={(e) => setText((e.target as HTMLTextAreaElement).value)} />}
         <div class="label">The assistant reads this file before answering. Keep it short and factual.</div>
       </PopBody>
     </Popout>
@@ -157,7 +157,7 @@ export function MigratePop({ pop }: { pop: Pop }) {
   const [pin, setPin] = useState("");
   const call = async (dry: boolean) => {
     setBusy(true); setErr(null);
-    try { const r = await api.post<any>("/api/migrate", { path: path || undefined, dry_run: dry, force, pin: dry ? undefined : pin }); setRep(r); if (!dry) { await refresh(); toast("Migration complete"); } } catch (e) { setErr(errorText(e)); setRep(null); } finally { setBusy(false); }
+    try { const r = await api.post<any>("/api/migrate", { path: path || undefined, dry_run: dry, force, pin: dry ? undefined : pin }); setRep(r); if (!dry) { setPath(""); setPin(""); await refresh(); toast("Migration complete"); } } catch (e) { setErr(errorText(e)); setRep(null); } finally { setBusy(false); }
   };
   const problems: string[] = rep?.report?.problems ?? [];
   const mustForce = problems.some((p) => /already|existing|replace/i.test(p));
@@ -165,9 +165,9 @@ export function MigratePop({ pop }: { pop: Pop }) {
     <Popout title="Migrate from AI Finance Manager" id={pop.id} width={640} height={560}>
       <PopBody>
         <div class="sec">Reads an AI Finance Manager database and writes a GridFinance store. The source is never changed. Try a dry run first.</div>
-        <div class="field"><span class="lab">Source database</span><input class="inp mono" value={path} placeholder={b.afm_found ? "Found automatically beside this app" : "Path to finance.db"} onInput={(e) => setPath((e.target as HTMLInputElement).value)} /></div>
+        <div class="field"><span class="lab">Source database</span><input class="inp mono" data-dirty={!!path || undefined} value={path} placeholder={b.afm_found ? "Found automatically beside this app" : "Path to finance.db"} onInput={(e) => setPath((e.target as HTMLInputElement).value)} /></div>
         <div class="field"><span class="lab">Destination</span><code class="mono">{b.data_dir}</code></div>
-        <div class="field"><span class="lab">PIN (required to run, not for a dry run)</span><input class="inp" type="password" value={pin} placeholder="Current PIN" onInput={(e) => setPin((e.target as HTMLInputElement).value)} /></div>
+        <div class="field"><span class="lab">PIN (required to run, not for a dry run)</span><input class="inp" type="password" data-dirty={!!pin || undefined} value={pin} placeholder="Current PIN" onInput={(e) => setPin((e.target as HTMLInputElement).value)} /></div>
         <div class="row"><Button onClick={() => call(true)} disabled={busy}>Dry run</Button>
           <Button kind="primary" disabled={busy || !rep || !pin || (problems.length > 0 && !force)} reason={!pin ? "Enter the PIN to run the migration" : "Run a clean dry run first"} onClick={() => ask("Run the migration?", "A backup of the current store is taken first. The source database is left untouched.", "Run migration", () => call(false))}>Run migration</Button></div>
         {(mustForce || force) && <Check label="Replace existing store" checked={force} onChange={setForce} />}

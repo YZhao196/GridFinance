@@ -3,7 +3,7 @@ import type { ComponentChildren, JSX } from "preact";
 import { ICONS, type IconName } from "../icons";
 import { renderMarkdown } from "../markdown";
 import { api } from "../api";
-import { boot, closePop, confirmation, errorText, popouts, refresh, run, toast, toasts, type Pop } from "../state";
+import { boot, confirmation, dismissToast, errorText, pauseToast, popouts, refresh, requestClose, resumeToast, run, toast, toasts, type Pop, type Toast } from "../state";
 import { EM } from "../format";
 import { slideIn } from "../motion";
 
@@ -89,11 +89,10 @@ export interface PopoutProps {
   actions?: ComponentChildren;
   foot?: ComponentChildren;
   children: ComponentChildren;
-  onClose?: () => void;
 }
 
 /** An anchored, non-blocking panel: the canvas stays visible, focus moves in, Escape closes (§27). */
-export function Popout({ title, id, width = 560, height, side = "center", anchor, actions, foot, children, onClose }: PopoutProps) {
+export function Popout({ title, id, width = 560, height, side = "center", anchor, actions, foot, children }: PopoutProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [, reanchor] = useState(0);
   // An anchored popout must follow a window resize rather than keep stale coordinates.
@@ -124,11 +123,11 @@ export function Popout({ title, id, width = 560, height, side = "center", anchor
   } else Object.assign(style, { left: "50%", top: "50%", transform: "translate(-50%, -50%)" });
   const closing = id !== undefined && popouts.value.some((p) => p.id === id && p.closing);
   return (
-    <div class={`pop ${closing ? "closing" : ""}`} role="dialog" aria-label={title} ref={ref} style={style} tabIndex={-1}>
+    <div class={`pop ${closing ? "closing" : ""}`} role="dialog" aria-label={title} ref={ref} style={style} tabIndex={-1} data-pop={id}>
       <div class="pop-head">
         <h2>{title}</h2>
         {actions}
-        <IconButton icon="close" label="Close" onClick={() => (onClose ? onClose() : id !== undefined && closePop(id))} />
+        <IconButton icon="close" label="Close" onClick={() => id !== undefined && requestClose(id)} />
       </div>
       {children}
       {foot ? <div class="pop-foot">{foot}</div> : null}
@@ -229,16 +228,24 @@ function ConfirmDialog({ c }: { c: NonNullable<typeof confirmation.value> }) {
   );
 }
 
-function ToastItem({ t }: { t: { id: number; text: string; undo?: () => void | Promise<void> } }) {
+function ToastItem({ t }: { t: Toast }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { slideIn(ref.current); }, []);
+  // Hover or focus holds the toast; it resumes only once both have left.
   return (
-    <div class="toast row" ref={ref}><span>{t.text}</span>{t.undo ? <button class="link-btn" style={{ fontWeight: 600 }} onClick={async () => { toasts.value = toasts.value.filter((x) => x.id !== t.id); await t.undo!(); }}>Undo</button> : null}</div>
+    <div class="toast row" ref={ref} role={t.error ? "alert" : "status"}
+      onMouseEnter={() => pauseToast(t.id)} onMouseLeave={() => { if (!ref.current?.contains(document.activeElement)) resumeToast(t.id); }}
+      onFocusIn={() => pauseToast(t.id)} onFocusOut={(e) => { if (!ref.current?.contains(e.relatedTarget as Node | null) && !ref.current?.matches(":hover")) resumeToast(t.id); }}>
+      <span>{t.text}</span>
+      {t.undo ? <button class="link-btn" style={{ fontWeight: 600 }} onClick={async () => { dismissToast(t.id); await t.undo!(); }}>Undo</button> : null}
+      <IconButton icon="close" size={12} label="Dismiss" onClick={() => dismissToast(t.id)} />
+    </div>
   );
 }
 
+// No aria-live here: each toast carries its own role, and both would announce it twice.
 export const ToastHost = () => (
-  <div class="toasts" aria-live="polite">{toasts.value.map((t) => <ToastItem key={t.id} t={t} />)}</div>
+  <div class="toasts">{toasts.value.map((t) => <ToastItem key={t.id} t={t} />)}</div>
 );
 
 export function PopoutHost({ registry }: { registry: Record<string, (p: { pop: Pop }) => JSX.Element | null> }) {
@@ -249,9 +256,9 @@ export function PopoutHost({ registry }: { registry: Record<string, (p: { pop: P
       const t = e.target as Element | null;
       // A trigger owns its toggle, so its press must not dismiss the popout it opened.
       const onTrigger = !!t && popouts.value.some((p) => !p.closing && p.trigger?.contains(t));
-      if (onTrigger || t?.closest(".pop, .menu, .palette, .dialog, .scrim, [data-pop-trigger]")) return;
+      if (onTrigger || t?.closest(".pop, .menu, .palette, .dialog, .scrim, .toasts, [data-pop-trigger]")) return;
       const top = popouts.value.filter((p) => !p.closing).pop();
-      if (top) closePop(top.id);
+      if (top) requestClose(top.id);
     };
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
@@ -362,7 +369,7 @@ export function Proposals() {
         const undo = r.undo_id ? async () => { await run(() => api.post("/api/proposals/undo", { id: r.undo_id }), "Change undone"); } : undefined;
         toast("Change applied", undo);
       } else toast("Change rejected");
-    } catch (e) { toast(errorText(e)); }
+    } catch (e) { toast(errorText(e), undefined, true); }
   };
   const summary = (p: { tool: string; args: Record<string, any> }) => `${p.tool.replace(/_/g, " ")}: ${Object.entries(p.args).map(([k, v]) => `${k} ${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ")}`;
   return (

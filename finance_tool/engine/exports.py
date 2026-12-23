@@ -15,6 +15,7 @@ from finance_tool.engine import categories as cats
 from finance_tool.engine import detect as det
 from finance_tool.engine import periods as per
 from finance_tool.store.store import Store, StoreError, StoreView
+from finance_tool.words import plural
 
 TOP_MERCHANTS = 30
 
@@ -45,7 +46,7 @@ def summary_markdown(view: StoreView, fy: str) -> str:
     lines = [
         f"# Financial year {fy}",
         "",
-        f"Period {start.isoformat()} to {end.isoformat()}. {len(inside)} transactions.",
+        f"Period {start.isoformat()} to {end.isoformat()}. {plural(len(inside), 'transaction')}.",
         "",
         "## Monthly",
         "",

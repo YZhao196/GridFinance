@@ -2,8 +2,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type Ref, type WidgetData } from "../api";
 import { Banner, Busy, Button, Check, CategoryPicker, Chip, Empty, Field, Popout, PopBody, Select, Toggle, ask } from "../components/ui";
-import { longDate, money, pct, signClass, shortDate } from "../format";
-import { boot, closePop, errorText, openPop, openRef, page, refresh, run, sheetFilter, toast, type Pop } from "../state";
+import { longDate, money, pct, plural, signClass, shortDate } from "../format";
+import { boot, closePop, errorText, openPop, openRef, page, refresh, requestClose, run, sheetFilter, toast, type Pop } from "../state";
 import { TileBody } from "../tiles/bodies";
 import { ReviewEditor } from "./Pending";
 
@@ -46,8 +46,8 @@ function EntityForm({ table, id, fields, top, onChange, deletable = true, noun, 
     setSaving(true); setErr(null);
     try {
       const before = orig.current;
-      await api.put(`/api/e/${table}/${id}`, d); await refresh();
-      toast("Saved", async () => { try { await api.put(`/api/e/${table}/${id}`, before); await refresh(); toast("Change undone"); } catch (e) { toast(errorText(e)); } });
+      await api.put(`/api/e/${table}/${id}`, d); orig.current = d; await refresh();
+      toast("Saved", async () => { try { await api.put(`/api/e/${table}/${id}`, before); await refresh(); toast("Change undone"); } catch (e) { toast(errorText(e), undefined, true); } });
       onChange?.();
     }
     catch (e) { setErr(errorText(e)); }
@@ -57,7 +57,7 @@ function EntityForm({ table, id, fields, top, onChange, deletable = true, noun, 
     try {
       const before = orig.current ?? d;
       await api.del(`/api/e/${table}/${id}`); await refresh();
-      toast(`${noun[0].toUpperCase()}${noun.slice(1)} deleted`, async () => { try { await api.post(`/api/e/${table}`, before); await refresh(); toast(`${noun[0].toUpperCase()}${noun.slice(1)} restored`); } catch (e) { toast(errorText(e)); } });
+      toast(`${noun[0].toUpperCase()}${noun.slice(1)} deleted`, async () => { try { await api.post(`/api/e/${table}`, before); await refresh(); toast(`${noun[0].toUpperCase()}${noun.slice(1)} restored`); } catch (e) { toast(errorText(e), undefined, true); } });
       onChange?.();
     }
     catch (e) { setErr(errorText(e)); }
@@ -65,6 +65,7 @@ function EntityForm({ table, id, fields, top, onChange, deletable = true, noun, 
   return (
     <>
       <PopBody>
+        {JSON.stringify(d) !== JSON.stringify(orig.current) && <span hidden data-dirty />}
         {top?.(d, load)}
         {err && <Banner kind="err">{err}</Banner>}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -107,7 +108,7 @@ function Occurrence({ item, date, reload }: { item: any; date: string; reload: (
         <Toggle label="Cancelled" checked={cancelled} onChange={(v) => act({ action: v ? "cancel" : "uncancel" })} />
       </div>
       <div class="row">
-        <Field label="Amount for this date only" class="grow"><input class="inp mono" type="number" step="0.01" placeholder={String(item.amount)} value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} /></Field>
+        <Field label="Amount for this date only" class="grow"><input class="inp mono" type="number" step="0.01" data-dirty={amount !== String(over.amount ?? "") || undefined} placeholder={String(item.amount)} value={amount} onInput={(e) => setAmount((e.target as HTMLInputElement).value)} /></Field>
         <Button small onClick={() => amount !== "" && act({ action: "override", field: "amount", value: Number(amount) }, "Override saved")}>Set</Button>
         {over.amount !== undefined && <Button small kind="ghost" onClick={() => { setAmount(""); act({ action: "clear_override", field: "amount" }); }}>Clear</Button>}
       </div>
@@ -149,12 +150,13 @@ function ItemEditor({ r, close }: { r: Ref; close: () => void }) {
 }
 
 /** A blank plan item, defaulting to a monthly expense: the Add bill flow. */
-function NewItemEditor({ close }: { close: () => void }) {
-  const [d, setD] = useState<any>(() => ({
+function NewItemEditor({ close, leave }: { close: () => void; leave: () => void }) {
+  const [initial] = useState<any>(() => ({
     name: "", type: "expense", amount: null, category: "",
     recurrence: { rrule: "FREQ=MONTHLY" }, start: boot.value?.today ?? "", end: null,
     due: "", priority: 0, tags: [], subscription: false, note: "",
   }));
+  const [d, setD] = useState<any>(initial);
   const [err, setErr] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const fields = itemFields();
@@ -184,6 +186,7 @@ function NewItemEditor({ close }: { close: () => void }) {
   return (
     <>
       <PopBody>
+        {JSON.stringify(d) !== JSON.stringify(initial) && <span hidden data-dirty />}
         <div class="label">A bill is a plan item. It appears in the ledgers, Due soon and the Bills calendar; it does not move money.</div>
         {err && <Banner kind="err">{err}</Banner>}
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -195,7 +198,7 @@ function NewItemEditor({ close }: { close: () => void }) {
         </div>
       </PopBody>
       <div class="pop-foot">
-        <Button kind="ghost" onClick={close}>Cancel</Button><span class="spacer" />
+        <Button kind="ghost" onClick={leave}>Cancel</Button><span class="spacer" />
         <Button kind="primary" disabled={saving} onClick={save}>{saving ? "Saving" : "Save bill"}</Button>
       </div>
     </>
@@ -216,7 +219,7 @@ function PeopleShare({ d, set }: { d: any; set: (k: string, v: any) => void }) {
   );
 }
 
-function TransactionEditor({ r, close }: { r: Ref; close: () => void }) {
+function TransactionEditor({ r, close, leave }: { r: Ref; close: () => void; leave: () => void }) {
   const fields: F[] = [
     { k: "date", label: "Date", t: "ro" }, { k: "amount", label: "Amount", t: "ro", get: (d) => money(d.amount) },
     { k: "description", label: "Description", t: "ro" }, { k: "account", label: "Account", t: "ro", get: (d) => boot.value?.accounts.find((a) => a.id === d.account)?.name ?? d.account },
@@ -229,8 +232,8 @@ function TransactionEditor({ r, close }: { r: Ref; close: () => void }) {
       <div class="col" style={{ gap: 8 }}>
         <span class="label">{d.category_source ? `Categorised by ${d.category_source}${d.category_confidence != null ? ` at ${pct(d.category_confidence)}` : ""}` : "Not categorised yet"}</span>
         <div class="row" style={{ gap: 8 }}>
-          {d.merchant && <Button small onClick={() => { sheetFilter.value = { merchant: d.merchant }; page.value = "sheets"; close(); }}>See every transaction from this merchant</Button>}
-          <Button small kind="ghost" onClick={() => { sheetFilter.value = { merchant: d.merchant ?? "" }; page.value = "sheets"; close(); }}>View transactions</Button>
+          {d.merchant && <Button small onClick={() => { sheetFilter.value = { merchant: d.merchant }; page.value = "sheets"; leave(); }}>See every transaction from this merchant</Button>}
+          <Button small kind="ghost" onClick={() => { sheetFilter.value = { merchant: d.merchant ?? "" }; page.value = "sheets"; leave(); }}>View transactions</Button>
         </div>
       </div>
     )} />;
@@ -243,9 +246,9 @@ function PersonEditor({ r, close }: { r: Ref; close: () => void }) {
       <Button small onClick={() => run(() => api.post(`/api/people/${r.id}/settle`), "Settled up")}>Settle up</Button></div>} />;
 }
 
-const EditorByKind: Record<string, (p: { r: Ref; close: () => void }) => any> = {
+const EditorByKind: Record<string, (p: { r: Ref; close: () => void; leave: () => void }) => any> = {
   item: ItemEditor,
-  new_item: ({ close }) => <NewItemEditor close={close} />,
+  new_item: ({ close, leave }) => <NewItemEditor close={close} leave={leave} />,
   transaction: TransactionEditor,
   person: PersonEditor,
   consumable: ({ r, close }) => <EntityForm table="tracker" id={String(r.id)} noun="consumable" onChange={close} fields={[{ k: "name", label: "Name", t: "text" }, { k: "quantity", label: "Quantity left", t: "num" }, { k: "per_use_amount", label: "Cost per use", t: "num" }, { k: "purchased_on", label: "Purchased on", t: "date" }]}
@@ -253,7 +256,7 @@ const EditorByKind: Record<string, (p: { r: Ref; close: () => void }) => any> = 
   goal: ({ r, close }) => <EntityForm table="goals" id={String(r.id)} noun="goal" onChange={close} fields={[{ k: "name", label: "Name", t: "text" }, { k: "target", label: "Target", t: "num" }, { k: "saved", label: "Saved so far", t: "num" }]}
     top={() => <div class="card"><div class="bar-track" style={{ height: 8 }}><div class="bar-fill" style={{ width: `${Math.min(100, (r.progress ?? 0) * 100)}%` }} /></div>
       <div class="row"><span>{pct(r.progress)} of {money(r.target)}</span><span class="grow" />{r.complete ? <Chip kind="pos">complete</Chip> : r.on_track ? <Chip kind="pos">on track</Chip> : <Chip kind="warn">off track</Chip>}</div>
-      <span class="label">{r.eta ? `Projected ${longDate(r.eta)}` : "No projection yet"}{r.monthly ? ` · ${money(r.monthly)} a month` : ""}</span></div>} />,
+      <span class="label">{r.eta ? `Projected ${longDate(r.eta)}` : r.months > 1200 ? "More than 100 years away at this pace" : "No projection yet"}{r.monthly ? ` · ${money(r.monthly)} a month` : ""}</span></div>} />,
   account: ({ r, close }) => <EntityForm table="accounts" id={String(r.id)} noun="account" onChange={close} fields={[{ k: "name", label: "Name", t: "text" }, { k: "kind", label: "Kind", t: "select", opts: opt(["transaction", "savings", "credit", "investment", "other"]) }, { k: "currency", label: "Currency", t: "ro" }, { k: "balance", label: "Balance", t: "num" }, { k: "masked", label: "Masked number", t: "ro" }, { k: "balance_as_of", label: "Balance as of", t: "ro" }]} />,
   rule: ({ r, close }) => <EntityForm table="rules" id={String(r.id)} noun="rule" onChange={close}
     fields={[{ k: "match", label: "Pattern", t: "text" }, { k: "match_type", label: "Match type", t: "select", opts: opt(["contains", "merchant", "exact", "starts_with", "regex"]) }, { k: "category", label: "Category", t: "select", opts: cats() }, { k: "priority", label: "Priority", t: "num" }, { k: "active", label: "Active", t: "bool" }, { k: "name", label: "Name", t: "text" }, { k: "hit_count", label: "Hits", t: "ro" }]} />,
@@ -284,7 +287,7 @@ function Charge({ r, close }: { r: Ref; close: () => void }) {
   return (
     <>
       <PopBody>
-        <div>Recurring about every {r.interval_days} days, around {money(r.average)} each time.</div>
+        <div>Recurring about every {plural(r.interval_days, "day")}, around {money(r.average)} each time.</div>
         <div class="sec">Tracking it adds a plan item so it shows in the ledgers and the calendar. Nothing is written until you do.</div>
       </PopBody>
       <div class="pop-foot"><Button kind="primary" onClick={async () => { await run(() => api.post("/api/charges/track", { name: r.merchant, merchant: r.merchant, average: r.average, interval_days: r.interval_days, ids: r.ids }), "Now tracking"); close(); }}>Track this</Button></div>
@@ -301,9 +304,9 @@ function SuggestionEditor({ r, close }: { r: Ref; close: () => void }) {
       if (!hit) return toast("That suggestion has changed. Reopen the list.");
       await api.post("/api/suggestions/accept", { index: hit.index, category: cat });
       await refresh(); toast("Rule added"); close();
-    } catch (e) { toast(errorText(e)); }
+    } catch (e) { toast(errorText(e), undefined, true); }
   };
-  return (<><PopBody><div><b>{r.merchant}</b> appears on {(r.ids ?? []).length} uncategorised transactions.</div><CategoryPicker options={boot.value?.categories.options ?? []} value={cat} onChange={setCat} /></PopBody>
+  return (<><PopBody><div><b>{r.merchant}</b> appears on {plural((r.ids ?? []).length, "uncategorised transaction")}.</div><CategoryPicker options={boot.value?.categories.options ?? []} value={cat} onChange={setCat} /></PopBody>
     <div class="pop-foot"><Button kind="primary" disabled={!cat} reason="Choose a category first" onClick={accept}>Accept</Button></div></>);
 }
 
@@ -327,7 +330,7 @@ export function EditorPop({ pop }: { pop: Pop }) {
   else if (kind === "suggestion") body = <SuggestionEditor r={r} close={close} />;
   else if (kind === "audit") body = <AuditDetail r={r} />;
   else if (kind === "review") body = <PopBody><ReviewEditor id={String(r.id)} compact onDone={close} /></PopBody>;
-  else if (EditorByKind[kind]) { const E = EditorByKind[kind]; body = <E r={r} close={close} />; }
+  else if (EditorByKind[kind]) { const E = EditorByKind[kind]; body = <E r={r} close={close} leave={() => requestClose(pop.id)} />; }
   else body = <PopBody><Empty>There is no editor for "{kind}".</Empty></PopBody>;
   const title = kind === "category" ? String(r.category) : TITLES[kind] ?? "Details";
   return <Popout title={title} id={pop.id} width={kind === "tile" ? 640 : 560}>{body}</Popout>;
@@ -378,7 +381,7 @@ export function RangePop({ pop }: { pop: Pop }) {
   const apply = async () => { const { setTileConfig } = await import("../state"); await setTileConfig(hook, { start: s, end: e, period: null, anchor: null }); closePop(pop.id); };
   return (
     <Popout title="Custom range" id={pop.id} width={380} foot={<><Button kind="ghost" onClick={async () => { const { setTileConfig } = await import("../state"); await setTileConfig(hook, { start: null, end: null, period: null, anchor: null }); closePop(pop.id); }}>Reset</Button><Button kind="primary" disabled={!!bad} reason={bad ?? undefined} onClick={apply}>Apply</Button></>}>
-      <PopBody><Field label="From" error={s && e && s > e ? bad : null}><input class="inp" type="date" value={s} onInput={(x) => setS((x.target as HTMLInputElement).value)} /></Field><Field label="To"><input class="inp" type="date" value={e} onInput={(x) => setE((x.target as HTMLInputElement).value)} /></Field></PopBody>
+      <PopBody><Field label="From" error={s && e && s > e ? bad : null}><input class="inp" type="date" data-dirty={s !== (config.start ?? "") || undefined} value={s} onInput={(x) => setS((x.target as HTMLInputElement).value)} /></Field><Field label="To"><input class="inp" type="date" data-dirty={e !== (config.end ?? "") || undefined} value={e} onInput={(x) => setE((x.target as HTMLInputElement).value)} /></Field></PopBody>
     </Popout>
   );
 }
@@ -391,14 +394,14 @@ export function SuggestionsPop({ pop }: { pop: Pop }) {
   useEffect(() => { load(); }, []);
   const accept = async (r: any) => {
     try { await api.post("/api/suggestions/accept", { index: r.index, category: picks[r.index] }); await refresh(); toast(`Rule added for ${r.merchant}`); await load(); }
-    catch (e) { toast(errorText(e)); }
+    catch (e) { toast(errorText(e), undefined, true); }
   };
   return (
     <Popout title="Suggested rules" id={pop.id} width={640} height={480}>
       <PopBody>
         {rows === null ? <Busy>Loading</Busy> : rows.length === 0 ? <Empty>No suggestions. Every repeated merchant already has a category.</Empty> : rows.map((r) => (
           <div class="card" key={r.index}>
-            <div class="row"><b class="grow ell">{r.merchant}</b><span class="label">{r.occurrences} transactions · {money(r.total)}</span></div>
+            <div class="row"><b class="grow ell">{r.merchant}</b><span class="label">{plural(r.occurrences, "transaction")} · {money(r.total)}</span></div>
             <div class="label ell">{r.sample}</div>
             <div class="row"><Select class="grow" label={`Category for ${r.merchant}`} value={picks[r.index] ?? ""} options={[{ id: "", label: "Choose a category" }, ...(boot.value?.categories.options ?? []).map((c) => ({ id: c, label: c }))]} onChange={(v) => setPicks({ ...picks, [r.index]: v })} />
               <Button kind="primary" disabled={!picks[r.index]} reason="Choose a category first" onClick={() => accept(r)}>Accept</Button></div>

@@ -67,7 +67,7 @@ function Accounts() {
     setErr(null);
     try { edit.id ? await api.put(`/api/e/accounts/${edit.id}`, edit) : await api.post("/api/e/accounts", { ...edit, currency: boot.value!.settings.currency }); await refresh(); toast("Saved"); setEdit(null); } catch (e) { setErr(errorText(e)); }
   };
-  const remove = (a: any) => ask("Delete this account?", `"${a.name}" will be deleted. An account that still has transactions cannot be deleted.`, "Delete account", async () => { try { await api.del(`/api/e/accounts/${a.id}`); await refresh(); toast("Account deleted"); } catch (e) { toast(errorText(e)); } }, true);
+  const remove = (a: any) => ask("Delete this account?", `"${a.name}" will be deleted. An account that still has transactions cannot be deleted.`, "Delete account", async () => { try { await api.del(`/api/e/accounts/${a.id}`); await refresh(); toast("Account deleted"); } catch (e) { toast(errorText(e), undefined, true); } }, true);
   return (
     <>
       <div class="row"><h3 class="grow">Accounts</h3><Button onClick={() => setEdit({ name: "", kind: "transaction", balance: 0 })}>Add account</Button></div>
@@ -166,7 +166,7 @@ function Assistant() {
   const [busy, setBusy] = useState(false);
   const local = s.ai_provider === "ollama";
   const custom = s.ai_provider === "custom";
-  const listModels = async () => { try { setModels((await api.get<{ models: string[] }>("/api/ai/models")).models); } catch (e) { toast(errorText(e)); } };
+  const listModels = async () => { try { setModels((await api.get<{ models: string[] }>("/api/ai/models")).models); } catch (e) { toast(errorText(e), undefined, true); } };
   return (
     <>
       <h3>Assistant</h3>
@@ -220,11 +220,11 @@ function Data() {
         <div class="row"><Button small onClick={async () => { try { const r: any = await api.post("/api/import/scan", { approve: true }); await refresh(); setScan(r.files.length ? r.files.map((f: any) => f.text).join("; ") : "Nothing waiting in the inbox."); } catch (e) { setScan(errorText(e)); } }}>Scan now</Button><Button small onClick={() => openPop("import", { tab: "history" })}>Import history</Button></div>{scan && <div class="label">{scan}</div>}</div>
       <Toggle label="Import new inbox files automatically" checked={b.settings.inbox_auto_import} onChange={(v) => patch({ inbox_auto_import: v })} />
       <div class="label">Off by default. The inbox can be written by a cloud-sync or backup client, so a file appearing there is not the same as you asking for it.</div>
-      <div class="row" style={{ flexWrap: "wrap" }}><Button onClick={() => openPop("export", {})}>Export all</Button><Button onClick={async () => { try { const r = await api.post<{ file: string }>("/api/export-json"); toast(`Exported to ${r.file}`); } catch (e) { toast(errorText(e)); } }}>Export JSON</Button><Button onClick={() => openPop("sql", {})}>Open SQL console</Button><Button onClick={() => openPop("migrate", {})}>Migrate from AFM</Button></div>
-      <div class="row"><h3 class="grow">Backups and revisions</h3><Button small onClick={async () => { try { const r = await api.post<{ rows: any[] }>("/api/revisions", { reason: "manual" }); setRevs(r.rows); toast("Revision saved"); } catch (e) { toast(errorText(e)); } }}>Take a revision</Button></div>
+      <div class="row" style={{ flexWrap: "wrap" }}><Button onClick={() => openPop("export", {})}>Export all</Button><Button onClick={async () => { try { const r = await api.post<{ file: string }>("/api/export-json"); toast(`Exported to ${r.file}`); } catch (e) { toast(errorText(e), undefined, true); } }}>Export JSON</Button><Button onClick={() => openPop("sql", {})}>Open SQL console</Button><Button onClick={() => openPop("migrate", {})}>Migrate from AFM</Button></div>
+      <div class="row"><h3 class="grow">Backups and revisions</h3><Button small onClick={async () => { try { const r = await api.post<{ rows: any[] }>("/api/revisions", { reason: "manual" }); setRevs(r.rows); toast("Revision saved"); } catch (e) { toast(errorText(e), undefined, true); } }}>Take a revision</Button></div>
       {revs === null ? <Busy>Loading</Busy> : revs.length === 0 ? <div class="muted">No revisions yet. One is taken before risky changes.</div> : revs.slice(0, 12).map((r) => (
         <div class="card" key={r.name} style={{ flexDirection: "row", alignItems: "center" }}><div class="grow"><b>{when(r.when)}</b> <Chip>{r.reason}</Chip><div class="label">{Math.round(r.size / 1024)} KB</div></div>
-          <Button small onClick={() => ask("Restore this revision?", `The store goes back to ${when(r.when)}. The present state is kept as a revision first, so this can be undone.`, "Restore", async () => { try { await api.post("/api/revisions/restore", { name: r.name }); await refresh(); toast("Restored"); load(); } catch (e) { toast(errorText(e)); } })}>Restore</Button></div>
+          <Button small onClick={() => ask("Restore this revision?", `The store goes back to ${when(r.when)}. The present state is kept as a revision first, so this can be undone.`, "Restore", async () => { try { await api.post("/api/revisions/restore", { name: r.name }); await refresh(); toast("Restored"); load(); } catch (e) { toast(errorText(e), undefined, true); } })}>Restore</Button></div>
       ))}
     </>
   );
@@ -266,9 +266,9 @@ function Devices() {
       <div style={{ borderTop: "1px solid var(--border-tile)", paddingTop: 16 }}><h3>Pairing</h3></div>
       <div class="sec">Turn sync on here, copy this device's key, then paste it on the other device. Both devices must hold the same key; rotating it unpairs every device until you paste the new key.</div>
       {l.key_present
-        ? <div class="row"><Button small onClick={async () => { try { setKey(key ? null : (await api.get<{ key: string }>("/api/layout/key")).key); } catch (e) { toast(errorText(e)); } }}>{key ? "Hide key" : "Show key"}</Button>
-          <Button small kind="ghost" onClick={() => ask("Rotate the sync key?", "Every other device must be paired with the new key before it can sync again.", "Rotate key", async () => { try { const r = await api.post<{ key: string }>("/api/layout/key/rotate"); setKey(r.key); await refresh(); toast("Key rotated"); } catch (e) { toast(errorText(e)); } }, true)}>Rotate key</Button></div>
-        : <div class="row"><Button small onClick={async () => { try { setKey((await api.get<{ key: string }>("/api/layout/key")).key); await refresh(); } catch (e) { toast(errorText(e)); } }}>Generate key</Button></div>}
+        ? <div class="row"><Button small onClick={async () => { try { setKey(key ? null : (await api.get<{ key: string }>("/api/layout/key")).key); } catch (e) { toast(errorText(e), undefined, true); } }}>{key ? "Hide key" : "Show key"}</Button>
+          <Button small kind="ghost" onClick={() => ask("Rotate the sync key?", "Every other device must be paired with the new key before it can sync again.", "Rotate key", async () => { try { const r = await api.post<{ key: string }>("/api/layout/key/rotate"); setKey(r.key); await refresh(); toast("Key rotated"); } catch (e) { toast(errorText(e), undefined, true); } }, true)}>Rotate key</Button></div>
+        : <div class="row"><Button small onClick={async () => { try { setKey((await api.get<{ key: string }>("/api/layout/key")).key); await refresh(); } catch (e) { toast(errorText(e), undefined, true); } }}>Generate key</Button></div>}
       {key && <Cmd c={key} />}
       <Field label="Use another device's key" help="Paste the key shown on the first device. It is stored encrypted like every other credential.">
         <div class="row"><input class="inp mono grow" type="password" autoComplete="off" value={paste} placeholder="Paste a key" onInput={(e) => setPaste((e.target as HTMLInputElement).value)} />

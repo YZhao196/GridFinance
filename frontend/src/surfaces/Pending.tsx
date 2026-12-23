@@ -80,7 +80,7 @@ export function ReviewEditor({ id, row, compact, onDone }: { id: string; row?: I
           {(boot.value?.categories.options ?? []).map((o) => <option key={o} value={o}>{o}</option>)}
         </select>
       </div>
-      <Field label="Describe it for the assistant"><textarea class="txt" rows={3} value={note} placeholder="e.g. this was when I ate out with mates"
+      <Field label="Describe it for the assistant"><textarea class="txt" rows={3} data-dirty={!!note.trim() || undefined} value={note} placeholder="e.g. this was when I ate out with mates"
         onInput={(e) => setNote((e.target as HTMLTextAreaElement).value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); askAi(); } }} /></Field>
       <div class="row" style={{ gap: 10, flexWrap: "wrap", alignItems: "center" }}>
@@ -146,8 +146,8 @@ export function PendingPage() {
       if (e.key === "j") setSel(shown[Math.min(shown.length - 1, i + 1)]?.id ?? null);
       if (e.key === "k") setSel(shown[Math.max(0, i - 1)]?.id ?? null);
       if (!selected) return;
-      if (e.key === "a" && selected.suggested_category) { api.post(`/api/review/${selected.id}/resolve`, { category: selected.suggested_category }).then(() => { toast(`Assigned ${selected.suggested_category}`); done(); setTimeout(() => refresh(), 160); }).catch((x) => toast(errorText(x))); }
-      if (e.key === "s") { api.post(`/api/review/${selected.id}/skip`).then(() => { toast("Skipped"); done(); setTimeout(() => refresh(), 160); }).catch((x) => toast(errorText(x))); }
+      if (e.key === "a" && selected.suggested_category) { api.post(`/api/review/${selected.id}/resolve`, { category: selected.suggested_category }).then(() => { toast(`Assigned ${selected.suggested_category}`); done(); setTimeout(() => refresh(), 160); }).catch((x) => toast(errorText(x), undefined, true)); }
+      if (e.key === "s") { api.post(`/api/review/${selected.id}/skip`).then(() => { toast("Skipped"); done(); setTimeout(() => refresh(), 160); }).catch((x) => toast(errorText(x), undefined, true)); }
       if (e.key === "r") (document.querySelector(".editor-pane button[aria-pressed]") as HTMLElement)?.click();
     };
     window.addEventListener("keydown", h);

@@ -25,6 +25,7 @@ from finance_tool.engine import importers as imp
 from finance_tool.store.entities import Account, Rule
 from finance_tool.store.secrets import Secrets
 from finance_tool.store.store import StoreView, new_id
+from finance_tool.words import plural
 
 DEFAULT_TIMEOUT = 25.0
 DEFAULT_LOOKBACK_DAYS = 90
@@ -253,12 +254,12 @@ class SyncResult:
             parts.append(f"{self.settled} marked paid")
         if self.pending_settled or self.pending_dropped:
             parts.append(
-                f"{self.pending_settled} pending transaction(s) settled, "
+                f"{plural(self.pending_settled, 'pending transaction')} settled, "
                 f"{self.pending_dropped} dropped")
         if self.failed_accounts:
-            parts.append(f"{self.failed_accounts} account(s) failed")
+            parts.append(f"{plural(self.failed_accounts, 'account')} failed")
         if self.skipped_accounts:
-            parts.append(f"{len(self.skipped_accounts)} account(s) skipped")
+            parts.append(f"{plural(len(self.skipped_accounts), 'account')} skipped")
         return "; ".join(parts)
 
 
@@ -490,7 +491,7 @@ def apply_fetch(
     warnings = list(fetched.warnings)
     warnings.extend(fetched.errors)
     if fetched.skipped_pending:
-        warnings.append(f"{fetched.skipped_pending} pending transaction(s) were skipped")
+        warnings.append(f"{plural(fetched.skipped_pending, 'pending transaction was', 'pending transactions were')} skipped")
     marks_out: dict[str, int] = {}
     settled_rows = dropped_rows = 0
 
@@ -538,7 +539,7 @@ def apply_fetch(
             # Counted and said out loud. A transaction the feed sent with a date this
             # app cannot read must not disappear into "no new transactions".
             warnings.append(
-                f"{undated} transaction(s) from {remote.name} had no readable date and "
+                f"{plural(undated, 'transaction')} from {remote.name} had no readable date and "
                 "were not imported")
 
         done, gone = _settle_pending(

@@ -29,7 +29,8 @@ export interface Pop {
   trigger?: Element | null;
 }
 export const popouts = signal<Pop[]>([]);
-export const toasts = signal<{ id: number; text: string; undo?: () => void | Promise<void> }[]>([]);
+export interface Toast { id: number; text: string; undo?: () => void | Promise<void>; error?: boolean }
+export const toasts = signal<Toast[]>([]);
 export const confirmation = signal<{ title: string; body: string; action: string; danger?: boolean; run: () => void | Promise<void> } | null>(null);
 
 export const active = computed(() => canvases.value.find((c) => c.id === activeId.value) ?? canvases.value[0] ?? null);
@@ -56,12 +57,13 @@ export function openPop(kind: string, props: any = {}, anchorEl?: Element | null
   const trigger = triggerFor(anchorEl);
   // The trigger toggles: a second press closes the popout it already opened.
   const open = popouts.value.find((p) => !p.closing && p.kind === kind && trigger && p.trigger === trigger);
-  if (open) { closePop(open.id); return; }
+  if (open) { requestClose(open.id); return; }
   const rect = anchorEl?.getBoundingClientRect();
   const anchor = rect ? { x: rect.x, y: rect.y, w: rect.width, h: rect.height, el: anchorEl ?? null } : undefined;
   // A kind opens once: asking again brings it to the front with the new props.
-  const rest = popouts.value.filter((p) => p.kind !== kind);
-  popouts.value = [...rest, { id: ++popId, kind, props, anchor, trigger }];
+  guardDiscard(popouts.value.filter((p) => p.kind === kind), () => {
+    popouts.value = [...popouts.value.filter((p) => p.kind !== kind), { id: ++popId, kind, props, anchor, trigger }];
+  });
 }
 /** Close with the mockup's 110ms fade-out; the popout leaves after it has finished. */
 const dismiss = (targets: Pop[]) => {
@@ -74,13 +76,49 @@ export const closePop = (id?: number) => {
   const target = id === undefined ? popouts.value[popouts.value.length - 1] : popouts.value.find((p) => p.id === id);
   if (target && !target.closing) dismiss([target]);
 };
+
+// A popout is dirty while anything inside it renders `data-dirty`.
+const isDirty = (p: Pop) => !p.closing && !!globalThis.document?.querySelector(`[data-pop="${p.id}"] [data-dirty]`);
+/** Run `then` now, or only after "Discard changes?" when a target holds unsaved edits. */
+export function guardDiscard(targets: Pop[], then: () => void): void {
+  if (!targets.some(isDirty)) return then();
+  confirmation.value = { title: "Discard changes?", body: "What you typed has not been saved.", action: "Discard", danger: true, run: then };
+}
+/** A person dismissing a popout (Escape, outside press, X, Cancel). `closePop` is for code that has already saved. */
+export function requestClose(id?: number) {
+  const target = id === undefined ? popouts.value[popouts.value.length - 1] : popouts.value.find((p) => p.id === id);
+  if (target && !target.closing) guardDiscard([target], () => dismiss([target]));
+}
+export function closeAll(then?: () => void) {
+  guardDiscard(popouts.value, () => { popouts.value = []; then?.(); });
+}
 export const closeKind = (kind: string) => dismiss(popouts.value.filter((p) => p.kind === kind && !p.closing));
 
 /** A completed, reversible action may carry Undo; it stays up longer so it can be used. */
-export function toast(text: string, undo?: () => void | Promise<void>) {
+export function toast(text: string, undo?: () => void | Promise<void>, error = false) {
   const id = ++popId;
-  toasts.value = [...toasts.value, { id, text, undo }];
-  setTimeout(() => (toasts.value = toasts.value.filter((t) => t.id !== id)), undo ? 9000 : Math.min(10000, Math.max(2800, text.length * 60)));
+  toasts.value = [...toasts.value, { id, text, undo, error }];
+  timers.set(id, { left: undo ? 9000 : Math.min(10000, Math.max(2800, text.length * 60)), since: 0 });
+  resumeToast(id);
+}
+const timers = new Map<number, { left: number; since: number; handle?: ReturnType<typeof setTimeout> }>();
+export function dismissToast(id: number) {
+  clearTimeout(timers.get(id)?.handle);
+  timers.delete(id);
+  toasts.value = toasts.value.filter((t) => t.id !== id);
+}
+export function pauseToast(id: number) {
+  const t = timers.get(id);
+  if (!t?.handle) return;
+  clearTimeout(t.handle);
+  t.handle = undefined;
+  t.left -= Date.now() - t.since;
+}
+export function resumeToast(id: number) {
+  const t = timers.get(id);
+  if (!t || t.handle) return;
+  t.since = Date.now();
+  t.handle = setTimeout(() => dismissToast(id), t.left);
 }
 
 export const errorText = (e: unknown) => (e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e));
@@ -112,7 +150,7 @@ export async function loadTiles() {
       tileData.value = rest;
     });
   } catch (e) {
-    if (mine === seq) toast(errorText(e));
+    if (mine === seq) toast(errorText(e), undefined, true);
   }
 }
 
@@ -154,7 +192,7 @@ export async function run<T>(fn: () => Promise<T>, okMessage?: string): Promise<
     if (okMessage) toast(okMessage);
     return out;
   } catch (e) {
-    toast(errorText(e));
+    toast(errorText(e), undefined, true);
     return undefined;
   }
 }
@@ -175,7 +213,9 @@ export async function stepPeriod(steps: number) {
 
 // ---- canvases ---------------------------------------------------------------
 
-export async function selectCanvas(id: string) {
+export async function selectCanvas(id: string): Promise<void> {
+  // Ask before the reset below throws away something typed.
+  if (popouts.value.some(isDirty)) return closeAll(() => void selectCanvas(id));
   undoStack.length = 0; redoStack.length = 0; syncHistory();
   batch(() => {
     activeId.value = id;
@@ -238,7 +278,7 @@ export async function saveLayout(widgets: Placed[], record = true) {
   try {
     await api.put(`/api/canvases/${c.id}`, { widgets });
   } catch (e) {
-    toast(errorText(e));
+    toast(errorText(e), undefined, true);
     await refresh();
   }
 }

@@ -2,7 +2,7 @@
 
 ## 0.4.0 — 2026-12-19
 
-Highlights: a QA sweep that fixed 76 reproduced defects, a stalled AI provider or feed can
+Highlights: a QA sweep that reproduced 76 defects and fixed most of them, a stalled AI provider or feed can
 no longer freeze the app, undo of approved AI changes survives a restart, bulk edits in
 Spreadsheets are one request, and a UI/UX pass for clipping, focus and contrast.
 
@@ -32,7 +32,7 @@ Spreadsheets are one request, and a UI/UX pass for clipping, focus and contrast.
   (Ctrl+] indents); arrow keys no longer move tiles outside edit mode; Settings controls
   are named.
 
-- **Bug-fix sweep.** A review of 76 reproduced defects. API request bodies and query
+- **Bug-fix sweep.** A review reproduced 76 defects; most are fixed (see Known issues). API request bodies and query
   parameters are validated and return a 4xx with a one-sentence message instead of a 500;
   statement importers handle trailing times and timezones, two-digit and invalid years,
   Unicode minus signs and dashes, and no longer treat a repeated row or reference number as
@@ -88,6 +88,14 @@ Spreadsheets are one request, and a UI/UX pass for clipping, focus and contrast.
   warning signals instead of removing them. Published installers remain self-signed until
   the next release is built with a trusted certificate.
 
+- **Counts read correctly** ("1 transaction", "1 recent change") across tiles, audit
+  entries and messages.
+- **An absurd goal target says so.** A projection beyond 100 years reads "more than 100
+  years away at this pace" instead of a date-range error, and a target above 1e12 is refused.
+- **Discard prompt.** Escape, an outside click or closing an editor with unsaved edits asks
+  first; a clean popout closes at once.
+- **Toasts** have a dismiss button, pause on hover and focus, and announce errors as alerts.
+
 ### Known issues in 0.4.0
 
 - The Windows installer in this release is unsigned (no trusted certificate yet), so
@@ -97,10 +105,14 @@ Spreadsheets are one request, and a UI/UX pass for clipping, focus and contrast.
 - Real AI providers, Redbark and Google Sheets were tested against local fakes only.
 - A pending bank row can only be matched to a bill you marked paid by amount and date;
   reconciliation stores no transaction link.
-- Plurals read "1 transactions" / "1 recent changes" on two tiles (backend text), and a
-  goal with an absurd target and no pace shows a date-range error.
-- Escape or an outside click closes an editor popout without a discard prompt; the toast
-  has no pause or dismiss; the light theme tokens exist but nothing selects them.
+- Account type is not checked against a fixed list, and unknown keys sent to the settings
+  endpoint are silently ignored.
+- A pending row matched to a hand-paid bill by amount and date can be the wrong row, leaving
+  the spend counted twice.
+- Some tiles are cut off at very small heights, and the Spreadsheets grid has weak keyboard
+  and screen-reader support.
+- Unsaved edits are not guarded when the whole window is closed or reloaded.
+- The light theme tokens exist but nothing selects them.
 
 ## 0.3.4 — 2026-12-14
 

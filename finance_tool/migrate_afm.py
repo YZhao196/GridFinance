@@ -42,6 +42,7 @@ from finance_tool.store.secrets import (
     save_secrets,
 )
 from finance_tool.store.store import Store, StoreError, new_id
+from finance_tool.words import plural
 
 
 class MigrationError(Exception):
@@ -79,7 +80,7 @@ class MigrationReport:
             f"total moved ${self.migrated_total:,.2f} from ${self.afm_total:,.2f}",
         ]
         if self.skipped:
-            lines.append(f"skipped {len(self.skipped)} row(s): " + "; ".join(self.skipped[:5]))
+            lines.append(f"skipped {plural(len(self.skipped), 'row')}: " + "; ".join(self.skipped[:5]))
         if self.problems:
             lines.extend(f"would be refused: {problem}" for problem in self.problems)
         if self.warnings:
@@ -376,7 +377,8 @@ def plan(afm_db: Path, *, allow_live: bool = False) -> tuple[
         report.rules = len(document.rules)
         if bounded_rules:
             report.warnings.append(
-                f"{bounded_rules} rule(s) with amount bounds were migrated; AFM compared "
+                f"{plural(bounded_rules, 'rule')} with amount bounds "
+                f"{'was' if bounded_rules == 1 else 'were'} migrated; AFM compared "
                 "the signed amount and GridFinance compares its magnitude, so a bound "
                 "range may now match a different set of rows")
 
@@ -564,7 +566,7 @@ def migrate(afm_db: Path, data_dir: Path, *, force: bool = False,
     if dry_run:
         if report.skipped_transactions or report.skipped:
             report.problems.append(
-                f"{len(report.skipped)} row(s) could not be mapped")
+                f"{plural(len(report.skipped), 'row')} could not be mapped")
         if not report.balanced:
             report.problems.append(
                 f"the source total (${report.afm_total:,.2f}) does not match what could "
@@ -576,7 +578,7 @@ def migrate(afm_db: Path, data_dir: Path, *, force: bool = False,
 
     if report.skipped_transactions or report.skipped:
         raise MigrationError(
-            f"{len(report.skipped)} row(s) could not be mapped, so nothing was written: "
+            f"{plural(len(report.skipped), 'row')} could not be mapped, so nothing was written: "
             + "; ".join(report.skipped[:5]))
     if not report.balanced:
         raise MigrationError(

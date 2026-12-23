@@ -27,6 +27,7 @@ from finance_tool.engine.sync import (
     UrllibTransport,
 )
 from finance_tool.llm.base import redact
+from finance_tool.words import plural
 
 REDBARK_BASE = "https://api.redbark.com"
 
@@ -379,7 +380,7 @@ def fetch_redbark(
         skipped_pending += skipped
         if unreadable:
             warnings.append(
-                f"{unreadable} transaction(s) from {account.name} could not be read")
+                f"{plural(unreadable, 'transaction')} from {account.name} could not be read")
             # Not fully read: the sync must neither prune its pending rows nor move on.
             failed_ids.append(account.id)
 

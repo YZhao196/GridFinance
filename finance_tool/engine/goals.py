@@ -20,6 +20,9 @@ from finance_tool.store.store import StoreView
 
 # How far ahead the schedule walk looks before deciding a goal will not complete.
 HORIZON_YEARS = 40
+# Past this no date is offered: a tiny pace would run off the end of the calendar.
+MAX_MONTHS = 100 * 12
+TOO_FAR = "more than 100 years away at this pace"
 
 
 # ------------------------------------------------------------------- the surplus
@@ -138,6 +141,10 @@ class GoalProjection:
         return min(1.0, max(0.0, self.saved / self.target))
 
     @property
+    def beyond_horizon(self) -> bool:
+        return self.months is not None and self.months > MAX_MONTHS
+
+    @property
     def on_track(self) -> bool:
         return self.complete or self.eta is not None
 
@@ -199,13 +206,14 @@ def goal_eta(
         return make(months=None, eta=None)
 
     months = _months_needed(remaining, rate)
-    return make(months=months, eta=per.add_months(today, months))
+    eta = per.add_months(today, months) if months <= MAX_MONTHS else None
+    return make(months=months, eta=eta)
 
 
 def _months_needed(remaining: float, rate: float) -> int | None:
     if rate <= 0:
         return None
-    return int(math.ceil(remaining / rate))
+    return int(math.ceil(min(remaining / rate, MAX_MONTHS + 1)))
 
 
 def goal_projections(view: StoreView, today: date) -> list[GoalProjection]:

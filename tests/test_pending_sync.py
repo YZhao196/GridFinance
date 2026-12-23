@@ -134,7 +134,7 @@ def test_settled_pending_rows_are_counted_in_the_summary(store):
     _vanished(store)
     result = _apply(store, _feed(_txn("x", date(2026, 9, 21), -7.0, False)))
     assert result.pending_settled == 1
-    assert "1 pending transaction(s) settled, 0 dropped" in result.describe()
+    assert "1 pending transaction settled, 0 dropped" in result.describe()
 
 
 def test_pending_older_than_the_window_or_on_a_failed_account_is_kept(store):

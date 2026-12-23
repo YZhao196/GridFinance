@@ -30,6 +30,7 @@ from finance_tool import query as sqlquery
 from finance_tool import tiles as custom_tiles
 from finance_tool.store.entities import EXPENSE, CustomTile, Item, Note, Proposal, Rule
 from finance_tool.store.store import Store, StoreError, new_id
+from finance_tool.words import plural
 
 WRITE_TOOLS = {"set_category", "create_rule", "add_note", "append_to_profile",
                "write_summaries", "create_note", "append_to_note", "add_expense",
@@ -757,7 +758,7 @@ def execute_tool(store: Store, name: str, args: dict | None, *,
         if name == "write_summaries":
             written = exports.export_all(store, today=today)
             auditlog.record(store, actor, "write_summaries",
-                            detail=f"{len(written)} file(s)", now=moment)
+                            detail=plural(len(written), "file"), now=moment)
             return _json({"ok": True, "files": [str(path) for path in written]})
 
         if name == "read_profile":
