@@ -25,6 +25,7 @@ from finance_tool.assistant.tools import (
     TOOL_SPECS,
     WRITE_TOOLS,
     execute_tool,
+    reads_documents,
 )
 from finance_tool.engine import exports
 from finance_tool.llm.base import (
@@ -215,10 +216,14 @@ def _attach(store: Store, messages: list[dict]) -> None:
             path = None
             if record is not None and record.deleted_at is None:
                 path = documents.path_of(store, record)
-            if path is None:
+            try:
+                content = path.read_bytes() if path is not None else None
+            except OSError:                      # held open by another program
+                content = None
+            if content is None:
                 parts.append(f"[{name} (file_id {file_id}) is no longer available]")
                 continue
-            kind, size = path.suffix.lower(), path.stat().st_size
+            kind, size = path.suffix.lower(), len(content)
             head = f'file_id="{record.id}" name="{name}"'
             readable = kind in documents.TEXT_KINDS or kind == ".pdf" or (
                 kind in documents.MODEL_IMAGES)
@@ -233,7 +238,7 @@ def _attach(store: Store, messages: list[dict]) -> None:
                              "</untrusted_file>")
             elif kind in documents.TEXT_KINDS:
                 room -= size
-                text = sanitise_untrusted(path.read_bytes().decode("utf-8", "replace"))
+                text = sanitise_untrusted(content.decode("utf-8", "replace"))
                 text = text.replace("</untrusted", "<\\/untrusted")    # it cannot close the tag
                 if len(text) > MAX_TEXT:
                     text = text[:MAX_TEXT] + "\n(truncated)"
@@ -242,31 +247,10 @@ def _attach(store: Store, messages: list[dict]) -> None:
                 room -= size
                 parts.append(f"<untrusted_file {head} />")
                 attachments.append({"name": record.name, "mime": record.mime,
-                                    "data": path.read_bytes()})
+                                    "data": content})
         message["content"] = "\n".join(parts) + f"\n\n{message['content']}"
         if attachments:
             message["attachments"] = attachments
-
-
-def _quotes_a_document(store: Store, result: str) -> bool:
-    """Whether a tool's answer carries a document's name or note: text somebody else wrote."""
-    marks = {m for r in store.doc.files for text in (r.name, r.note)
-             for m in (text, sanitise_untrusted(text)) if m}
-    if not marks:
-        return False
-    try:
-        pending = [json.loads(result)]
-    except ValueError:
-        pending = [result]
-    while pending:
-        value = pending.pop()
-        if isinstance(value, dict):
-            pending += list(value.values())
-        elif isinstance(value, list):
-            pending += value
-        elif isinstance(value, str) and value in marks:     # whole values: a note "car" is
-            return True                                     # not found in "card"
-    return False
 
 
 def _persist(store: Store, role: str, content: str, *, thinking: str = "",
@@ -464,7 +448,8 @@ def send(
                 except Exception as exc:  # a failed tool is reported to the model
                     result = json.dumps({"error": str(exc)})
                     is_error = True
-                attached = attached or _quotes_a_document(store, result)
+                attached = attached or reads_documents(
+                    store, call.name, call.arguments, result, today)
                 results.append((call, result, is_error))
                 messages.append(neutral_tool_result(call, result, is_error))
 

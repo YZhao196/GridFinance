@@ -1734,7 +1734,7 @@ class WebApp:
         known = body.get("file_ids") or []
         if not isinstance(known, list):
             raise ApiError(400, "file_ids must be a list")
-        known = [str(i) for i in known]
+        known = list(dict.fromkeys(str(i) for i in known))
         if not message and not uploads and not known:
             raise ApiError(400, "A message is required.")
         if len(uploads) + len(known) > chat.MAX_FILES:
@@ -2028,7 +2028,12 @@ class WebApp:
             if ch["op"] == "created":
                 self.store.remove(ch["c"], ch["id"])
             elif ch["op"] == "changed":
-                self.store.update(ch["c"], codec.decode_dataclass(cls, now | ch["before"]))
+                restored = codec.decode_dataclass(cls, now | ch["before"])
+                if (ch["c"] == "files" and not restored.kept
+                        and restored.id not in documents.referred(self.store)):
+                    # A chat file whose chat is gone: bin it, or the next start deletes it.
+                    restored.kept, restored.deleted_at = True, datetime.now()
+                self.store.update(ch["c"], restored)
             else:
                 self.store.add(ch["c"], codec.decode_dataclass(cls, ch["before"]))
         self.store.save()

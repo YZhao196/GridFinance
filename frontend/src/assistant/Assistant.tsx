@@ -30,7 +30,7 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
   const autoSent = useRef(false);
   const [att, setAtt] = useState<chat.Attach[]>([]);
   const [over, setOver] = useState(false);
-  const [adding, setAdding] = useState(false); // a photo may still be shrinking
+  const [adding, setAdding] = useState(0); // batches still being read; photos may be shrinking
   const picker = useRef<HTMLInputElement>(null);
   const msgs = chat.msgs.value, busy = chat.busy.value, failed = chat.failed.value;
   const turns = fold(msgs);
@@ -70,9 +70,9 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
   };
   const addFiles = async (list: File[]) => {
     if (!ready || !list.length) return;
-    setAdding(true);
+    setAdding((n) => n + 1);
     const small = await Promise.all(list.map(shrink));
-    setAdding(false);
+    setAdding((n) => n - 1);
     setTab("chat");
     setAtt((now) => {
       const next = [...now, ...small.map((file) => ({ name: file.name, size: file.size, file }))];
@@ -224,7 +224,7 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
             )}
             <input ref={picker} type="file" multiple hidden accept={ACCEPT} onChange={(e) => { const el = e.target as HTMLInputElement; addFiles([...(el.files ?? [])]); el.value = ""; }} />
             <textarea ref={input} rows={1} data-chat-input value={draft} disabled={!ready} aria-label="Ask the assistant"
-              data-dirty={(variant === "pop" && ((!!draft.trim() && draft !== initial) || att.length > 0)) || undefined}
+              data-dirty={(variant === "pop" && ((!!draft.trim() && draft !== initial) || att.length > 0 || adding > 0)) || undefined}
               placeholder={ready ? "Ask, or tell me what to do" : "No provider yet"}
               onInput={(e) => setDraft((e.target as HTMLTextAreaElement).value)}
               onPaste={(e) => {
@@ -242,7 +242,7 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
               <button class="asst-chip model" data-menu-trigger="1" title={`Model and effort · ${b.ai.provider || "no provider"} · ${b.ai.model || "no model"}`} onClick={(e) => openMenu(e, modelItems)}>{b.ai.model || "no model"}</button>
               {busy
                 ? <button class="asst-send" aria-label="Stop" disabled={chat.stopping.value} onClick={chat.stop}>Stop</button>
-                : <button class="asst-send" aria-label="Send" title="Send" disabled={!ready || adding || (!draft.trim() && !att.length)} onClick={() => submit()}><Icon name="send" size={16} /></button>}
+                : <button class="asst-send" aria-label="Send" title="Send" disabled={!ready || adding > 0 || (!draft.trim() && !att.length)} onClick={() => submit()}><Icon name="send" size={16} /></button>}
             </div>
           </div>
         </div>

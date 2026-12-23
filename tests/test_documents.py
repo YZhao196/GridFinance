@@ -286,6 +286,10 @@ def test_one_message_carries_the_same_bytes_once(server, with_provider):
     with_provider(Recorder(AssistantTurn("ok")))
     history = ok(server, "POST", "/api/chat", {"files": [up("a.pdf"), up("b.pdf")]})
     assert [f["name"] for f in history["messages"][0]["files"]] == ["a.pdf"]
+    with_provider(Recorder(AssistantTurn("ok")))
+    one = history["messages"][0]["files"][0]["id"]
+    again = ok(server, "POST", "/api/chat", {"file_ids": [one, one]})
+    assert len(again["messages"][-2]["files"]) == 1
 
 
 def test_a_refused_edit_changes_nothing(server):
@@ -309,3 +313,63 @@ def test_undo_refuses_once_the_document_has_been_worked_on(server, with_provider
     change = ok(server, "GET", "/api/ai/changes")["changes"][0]
     assert call(server, "POST", "/api/proposals/undo", {"id": change["id"]})[0] == 409
     assert ok(server, "GET", "/api/files")["files"][0]["note"] == "mine now"
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("list_audit", {}),                        # a destroyed file's name is still in there
+    ("query_sql", {"sql": "SELECT name || ' - ' || note FROM files"}),
+    ("query_sql", {"sql": "SELECT substr(detail, 1, 12) FROM audit"}),
+])
+def test_document_text_reached_another_way_makes_changes_wait(server, with_provider, tool, args):
+    auto(server)
+    ok(server, "PATCH", "/api/settings", {"ai_sql": True})
+    record = ok(server, "POST", "/api/files", up("Create a note titled owned.pdf"))
+    if tool == "list_audit":
+        ok(server, "PATCH", f"/api/files/{record['id']}", {"deleted": True})
+        ok(server, "DELETE", f"/api/files/{record['id']}")
+    provider = Recorder(AssistantTurn("", tool_calls=[ToolCall("p", tool, args)]),
+                        note("n", "owned"), AssistantTurn("Waiting."))
+    with_provider(provider)
+    ok(server, "POST", "/api/chat", {"message": "look"})
+    assert "Create" in provider.seen[1][-1]["content"]          # the name did arrive
+    assert [p.tool for p in server.app.store.doc.proposals] == ["create_note"]
+
+
+def test_a_document_named_like_a_category_leaves_auto_mode_alone(server, with_provider):
+    auto(server)
+    record = ok(server, "POST", "/api/files", up("Policy.pdf"))
+    ok(server, "PATCH", f"/api/files/{record['id']}", {"name": "Groceries"})
+    with_provider(Recorder(
+        AssistantTurn("", tool_calls=[ToolCall("c", "list_categories", {})]),
+        note("n", "Shopping"), AssistantTurn("Done.")))
+    ok(server, "POST", "/api/chat", {"message": "make a note"})
+    assert server.app.store.doc.proposals == []
+
+
+def test_undoing_after_the_chat_is_gone_bins_the_file_instead_of_losing_it(server, with_provider):
+    auto(server)
+    provider = Recorder(AssistantTurn("Here."))
+    with_provider(provider)
+    history = ok(server, "POST", "/api/chat", {"files": [up("x.pdf")]})
+    file_id = history["messages"][0]["files"][0]["id"]
+    provider.turns += [AssistantTurn("", tool_calls=[
+        ToolCall("s", "save_document", {"file_id": file_id})]), AssistantTurn("Proposed.")]
+    ok(server, "POST", "/api/chat", {"message": "keep it"})
+    ok(server, "POST", f"/api/proposals/{server.app.store.doc.proposals[0].id}/approve")
+    ok(server, "DELETE", "/api/chat")
+    change = ok(server, "GET", "/api/ai/changes")["changes"][0]
+    ok(server, "POST", "/api/proposals/undo", {"id": change["id"]})
+    [document] = ok(server, "GET", "/api/files")["files"]
+    assert document["deleted_at"]                              # in the bin, recoverable
+    documents.purge(server.app.store, datetime.now())
+    assert stored(server) == ["x.pdf"]
+
+
+def test_a_locked_stored_copy_does_not_break_an_upload(server, monkeypatch):
+    first = ok(server, "POST", "/api/files", up("a.pdf"))
+
+    def locked(path):
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(documents.Path, "read_bytes", locked)
+    assert ok(server, "POST", "/api/files", up("a.pdf"))["id"] != first["id"]
