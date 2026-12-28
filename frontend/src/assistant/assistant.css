@@ -27,6 +27,7 @@
 .asst-count { min-width: 15px; padding: 0 4px; border-radius: var(--r-pill); background: var(--warning); color: var(--bg); font-size: 10px; line-height: 15px; }
 
 .asst-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; gap: 12px; }
+.asst-scroll { overflow-wrap: anywhere; }
 .asst-scroll > * { flex: none; }
 .asst-note { color: var(--dim); font-size: var(--fs-sm); line-height: 19px; }
 .asst-blocked { flex: none; }
@@ -103,6 +104,8 @@
 /* Attached files: chips in the composer and under a sent message. */
 .asst-main.over { outline: 2px dashed var(--line-hover); outline-offset: 2px; border-radius: var(--r-md); }
 .asst-files { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 2px; list-style: none; max-height: 64px; overflow-y: auto; }
+.tile .asst-files:not(.sent) { max-height: 28px; }
+.tile .asst-composer textarea { max-height: 54px; }
 .asst-files.sent { justify-content: flex-end; max-height: none; padding: 0; }
 .asst-file { display: flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0; padding: 2px 6px; border: 1px solid var(--line); border-radius: var(--r-sm); font-size: var(--fs-xs); color: var(--muted); }
 .asst-file .ell { max-width: 160px; min-width: 0; }

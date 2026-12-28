@@ -202,6 +202,15 @@ def _label(name: str) -> str:
     return sanitise_untrusted(name).translate(str.maketrans('"<>\n', "'() "))
 
 
+def _image_mime(data: bytes) -> str:
+    """A picture's real type: providers refuse one whose extension lies."""
+    for magic, mime in ((b"\x89PNG", "image/png"), (b"\xff\xd8\xff", "image/jpeg"),
+                        (b"GIF8", "image/gif")):
+        if data.startswith(magic):
+            return mime
+    return "image/webp" if data[:4] == b"RIFF" and data[8:12] == b"WEBP" else ""
+
+
 def _attach(store: Store, messages: list[dict]) -> None:
     """Turn each user turn's file ids into what the model reads, newest first."""
     room = MAX_ATTACHED
@@ -246,7 +255,7 @@ def _attach(store: Store, messages: list[dict]) -> None:
             else:
                 room -= size
                 parts.append(f"<untrusted_file {head} />")
-                attachments.append({"name": record.name, "mime": record.mime,
+                attachments.append({"name": record.name, "mime": _image_mime(content) or record.mime,
                                     "data": content})
         message["content"] = "\n".join(parts) + f"\n\n{message['content']}"
         if attachments:
@@ -397,6 +406,9 @@ def send(
 
         def settle() -> bool:
             nonlocal revision_taken, attached
+            # Cleared or rewound while the model was thinking: run and record nothing.
+            if not any(m.id == asked for m in store.doc.messages):
+                return True
             if not turn.tool_calls or final:
                 # An empty final answer still gets a visible row; otherwise the tile shows
                 # tool rounds and then silence. A tool call on the last round is not

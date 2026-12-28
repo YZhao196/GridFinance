@@ -7,6 +7,7 @@ chat-only (``kept`` false, removed once nothing refers to it) or a document in t
 from __future__ import annotations
 
 import hashlib
+import re
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -34,6 +35,7 @@ MODEL_IMAGES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 MAX_BYTES = 20 * 1024 * 1024
 BIN_DAYS = 30
 EXPIRY_DAYS = 30
+_DEVICE = re.compile(r"(?i)(con|prn|aux|nul|com\d|lpt\d)\s*(\.|$)")
 
 
 class DocumentError(ValueError):
@@ -88,6 +90,8 @@ def add(store: Store, name: str, data: bytes, *, kept: bool, now: datetime) -> S
     ident, ext = new_id("files"), _suffix(name)
     # Short on disk: a Windows path has little room left under a long data folder.
     stem = name[:-len(ext)][:60].strip().rstrip(". ") or "file"
+    if _DEVICE.match(stem):                     # "NUL .txt" strips to the device name
+        stem = f"upload-{stem}"
     target = folder(store) / ident / f"{stem}{ext}"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(data)

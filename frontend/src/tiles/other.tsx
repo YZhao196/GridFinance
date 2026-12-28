@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { api, type Row } from "../api";
 import { LineChart } from "../components/charts";
 import { Button, Chip, Markdown } from "../components/ui";
-import { money, signClass, plural } from "../format";
+import { money, signClass, plural, symbol } from "../format";
 import { askAssistant, boot, openPop, openRef, page, run, setTileConfig } from "../state";
 import { NotesEditor } from "../surfaces/Notes";
 import { Blank, Fill, Foot, Head, Rows, Table, cash, points, short, viewOf, whole, type BodyProps, type RowItem, type TCol } from "./kit";
@@ -36,7 +36,7 @@ export function Consumables({ data: d, hook, box, config }: BodyProps) {
   if (viewOf(hook, config) === "grid") {
     return <Table width={box.w} rows={rows} onRow={(r) => openRef(r.reference)} cols={[
       { key: "label", label: "Name", render: (r: Row) => <span class="ell cell-item" title={r.label}>{r.label}</span> },
-      { key: "qty", label: "Left", width: "36px", money: true, from: 250, render: left },
+      { key: "qty", label: "Uses", width: "36px", money: true, from: 250, render: left },
       { key: "use", label: "Per use", width: "80px", money: true, from: 320, render: (r: Row) => cash(r.reference.per_use) },
       { key: "day", label: "Per day", width: "80px", money: true, from: 420, render: (r: Row) => cash(r.reference.per_day) },
       { key: "yr", label: "Per year", width: "76px", money: true, render: (r: Row) => whole(r.reference.per_year) },
@@ -234,10 +234,14 @@ export function AuditLog({ data: d, box }: BodyProps) {
 
 /** A custom tile: its three kinds map onto the ordinary tile grammar. Also the fallback. */
 export function Custom({ data: d, box }: BodyProps) {
+  // A custom tile is money only when its unit says so; a count must not read as dollars.
+  const unit: string | undefined = d.extra?.unit;
+  const isMoney = unit === undefined || [symbol(), boot.value?.settings.currency, "money"].some((u) => u && u.toLowerCase() === unit.trim().toLowerCase());
+  const figure = (v: number) => (isMoney ? cash(v) : v.toLocaleString("en-AU", { maximumFractionDigits: 2 }));
   if (d.rows && d.rows.length) {
     return (
       <>
-        <Rows two={box.h >= 150} items={d.rows.map((r, i) => ({ key: i, title: r.label, sub: r.detail, value: r.value === null ? undefined : cash(r.value) }))} />
+        <Rows two={box.h >= 150} items={d.rows.map((r, i) => ({ key: i, title: r.label, sub: r.detail, value: r.value === null ? undefined : figure(r.value) }))} />
         {box.h >= 150 && d.note && <Foot note={d.note} />}
       </>
     );
@@ -251,5 +255,5 @@ export function Custom({ data: d, box }: BodyProps) {
     );
   }
   if (d.value === null) return <Blank text={d.note ?? "No data"} />;
-  return <Head box={box} label={d.note || "Value"} value={d.value} compact={box.h < 70} />;
+  return <Head box={box} label={d.note || "Value"} value={isMoney ? d.value : figure(d.value)} tone={signClass(d.value)} compact={box.h < 70} />;
 }

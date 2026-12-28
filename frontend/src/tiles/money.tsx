@@ -239,7 +239,7 @@ export function NetWorth({ data: d, box }: BodyProps) {
   return (
     <>
       <Head box={box} compact={box.h < 64} label="Net worth" value={d.value}
-        sub={d.delta !== null ? `${short(d.delta, true)} since last reading` : undefined} />
+        sub={d.delta !== null ? `${short(d.delta, true)} since ${d.series?.[0] ? longDate(d.series[0][0]) : "the first reading"}` : undefined} />
       {chart ? <Fill>{(w, h) => <LineChart height={h} axis={w >= 260 && h >= 90} points={points(d)} />}</Fill>
         : box.h >= 130 ? <Blank text="History appears after a second balance reading." /> : null}
       {box.h >= 200 && <Foot note={left} />}
@@ -256,8 +256,8 @@ export function Forecast({ data: d, box }: BodyProps) {
       <Head box={box} compact={box.h < 230} label={`Balance in ${pts[pts.length - 1].label.split(" ")[0].slice(0, 3)}`} value={d.value}
         rightWidth={220} right={box.w >= 540 ? <Stats width={220} min={64} items={[
           { label: "Now", value: short(d.extra.opening), title: money(d.extra.opening) },
-          { label: "Low", value: short(d.extra.low), title: money(d.extra.low), tone: signClass(d.extra.low) },
-          { label: "High", value: short(d.extra.high), title: money(d.extra.high) },
+          { label: "Range low", value: short(d.extra.low), title: money(d.extra.low), tone: signClass(d.extra.low) },
+          { label: "Range high", value: short(d.extra.high), title: money(d.extra.high) },
         ]} /> : undefined} />
       <Fill min={50}>{(w, h) => <LineChart height={h} axis={w >= 260 && h >= 90}
         points={pts.map((p) => ({ label: p.label.split(" ")[0].slice(0, 3), value: p.balance }))} band={pts.map((p) => ({ lo: p.low, hi: p.high }))}
@@ -278,7 +278,11 @@ export function Accounts({ data: d, box }: BodyProps) {
       {rows.length
         ? <Rows two={box.h >= 150} items={rows.map((r, i) => ({
             key: i, title: r.label, sub: r.detail.replace(/as of (\d{4}-\d{2}-\d{2})/, (_, x) => `as of ${shortDate(x)}`),
-            value: cash(r.value), tone: signClass(r.value), onClick: () => openRef(r.reference),
+            // A foreign balance is not dollars and is not in the total (§22).
+            ...(r.reference.foreign
+              ? { pre: "not in total", value: `${r.reference.currency} ${(r.value ?? 0).toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` }
+              : { value: cash(r.value), tone: signClass(r.value) }),
+            onClick: () => openRef(r.reference),
           }))} />
         : <Blank text="No accounts yet." />}
       {box.h >= 180 && box.h < 220 && <Foot note={d.note} />}

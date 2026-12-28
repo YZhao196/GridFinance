@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **Review of the redesign and Documents work.** Due soon and Renewal timeline show the due
+  date; net worth says which reading it compares with; foreign balances show their currency
+  and are marked as outside the total; custom tiles stop formatting counts as money; editing
+  or retrying an older chat message asks before deleting later turns; a hand-paid bill's
+  look-alike pending row is dropped once its posted twin arrives, so it is not counted twice.
 - **File attachments.** Attach PDFs, images and text files to a chat message by button, drop or
   paste, or pick a kept document. While a conversation holds a file, or has read a document's
   name or note, every change the assistant wants to make waits for your approval, even in Auto
@@ -127,8 +132,6 @@ Spreadsheets are one request, and a UI/UX pass for clipping, focus and contrast.
   reconciliation stores no transaction link.
 - Account type is not checked against a fixed list, and unknown keys sent to the settings
   endpoint are silently ignored.
-- A pending row matched to a hand-paid bill by amount and date can be the wrong row, leaving
-  the spend counted twice.
 - Some tiles are cut off at very small heights, and the Spreadsheets grid has weak keyboard
   and screen-reader support.
 - Unsaved edits are not guarded when the whole window is closed or reloaded.

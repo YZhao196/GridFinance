@@ -107,12 +107,21 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
     const asked = turns.slice(0, at).reverse().find((t) => t.role === "user");
     if (asked?.role !== "user") return;
     const again = async () => { if (await chat.truncate(asked.id)) chat.send(asked.text, context, reusable(asked.files)); };
-    if (turn.steps.some((s) => s.note === "done" || s.state === "wait"))
-      ask("Retry this request?", "It starts again from your question. Changes already made or waiting stay, so they could be made twice.", "Retry", again, true);
+    const warnings = [dropped(asked.id),
+      turn.steps.some((s) => s.note === "done" || s.state === "wait") ? "Changes already made or waiting stay, so they could be made twice." : ""].filter(Boolean);
+    if (warnings.length) ask("Retry this request?", `It starts again from your question. ${warnings.join(" ")}`, "Retry", again, true);
     else again();
   };
-  const edit = async (id: string, text: string, files: Attached[]) => {
-    if (await chat.truncate(id)) { setDraft(text); setAtt(reusable(files)); input.current?.focus(); }
+  /** What rewinding to this question throws away besides it and its own answer. */
+  const dropped = (id: string) => {
+    const later = turns.slice(turns.findIndex((t) => t.id === id) + 1).filter((t) => t.role === "user").length;
+    return later ? `This deletes ${plural(later, "later question")} and the answers. It cannot be undone.` : "";
+  };
+  const edit = (id: string, text: string, files: Attached[]) => {
+    const go = async () => { if (await chat.truncate(id)) { setDraft(text); setAtt(reusable(files)); input.current?.focus(); } };
+    const warning = dropped(id);
+    if (warning) ask("Edit this message?", warning, "Edit", go, true);
+    else go();
   };
 
   const openMenu = (e: MouseEvent, items: MenuItem[]) => {
@@ -145,9 +154,9 @@ export function Assistant({ variant, initial = "", autosend, context, height }: 
     <>
       <div class="asst">
         <div class={`asst-main ${over ? "over" : ""}`}
-          onDragOver={(e) => { if (e.dataTransfer?.types.includes("Files")) { e.preventDefault(); e.stopPropagation(); setOver(true); } }}
+          onDragOver={(e) => { if (ready && e.dataTransfer?.types.includes("Files")) { e.preventDefault(); e.stopPropagation(); setOver(true); } }}
           onDragLeave={(e) => { if (!(e.currentTarget as Node).contains(e.relatedTarget as Node)) setOver(false); }}
-          onDrop={(e) => { if (!e.dataTransfer?.files.length) return; e.preventDefault(); e.stopPropagation(); setOver(false); addFiles([...e.dataTransfer.files]); }}>
+          onDrop={(e) => { if (!ready || !e.dataTransfer?.files.length) return; e.preventDefault(); e.stopPropagation(); setOver(false); addFiles([...e.dataTransfer.files]); }}>
           <div class="asst-tabs">
             <div role="tablist" aria-label="Assistant">
               {TABS.map(([id, label]) => (

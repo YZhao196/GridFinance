@@ -42,9 +42,9 @@ export function HeroPL({ data: d, config, box, hook }: BodyProps) {
   const roomy = box.w >= 540;
   return (
     <div class="tk-split">
-      <div style={{ width: leftW, flex: "none" }}>{figure}{stats}{roomy && box.h >= 190 && list}</div>
+      <div style={{ width: leftW, flex: "none" }}>{figure}{stats}{roomy && box.h >= 190 && list && <><span class="label">Actual net by account</span>{list}</>}</div>
       <div class="tk-side" style={{ flex: 1 }}>
-        {!roomy && list ? <><span class="label">By account</span>{list}</> : chart}
+        {!roomy && list ? <><span class="label">Actual net by account</span>{list}</> : chart}
       </div>
     </div>
   );
@@ -62,6 +62,8 @@ export function PeriodSummary({ data: d, box }: BodyProps) {
     { label: "Out", value: -x.expenses, was: -x.prev_expenses, type: "out", tone: "neg" },
     { label: "Net", value: d.value ?? 0, was: x.prev_net, type: "all", tone: signClass(d.value) },
   ];
+  // A bar has no sign, so Net is charted only when neither period is negative.
+  const bars = cols.filter((c) => c.label !== "Net" || (c.value >= 0 && !(c.was < 0)));
   if (box.w < 330) {
     return <Rows dense={box.h < 120} two={box.h >= 150} items={cols.map((c) => ({
       key: c.label, title: c.label, sub: prev ? `${whole(c.value - c.was, true)} vs ${prev}` : undefined,
@@ -76,7 +78,7 @@ export function PeriodSummary({ data: d, box }: BodyProps) {
       }))} />
       {box.h >= 150 && <>
         <Fill>{(_w, h) => <Bars height={h} colors={["var(--fg)", "var(--line-hover)"]}
-          items={cols.map((c) => ({ label: c.label, a: Math.abs(c.value), b: Math.abs(c.was), tip: `${c.label}\nNow ${money(c.value)}\nBefore ${money(c.was)}` }))} />}</Fill>
+          items={bars.map((c) => ({ label: c.label, a: Math.abs(c.value), b: Math.abs(c.was), tip: `${c.label}\nNow ${money(c.value)}\nBefore ${money(c.was)}` }))} />}</Fill>
         {prev && <Foot note={`White is this period, grey is ${prev === "prior" ? "the one before" : prev}`} />}
       </>}
     </>

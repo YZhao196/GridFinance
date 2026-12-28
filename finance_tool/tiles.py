@@ -85,8 +85,9 @@ def run_tile(store: Store, tile: CustomTile, *, limit: int = 200) -> WidgetData:
                 for row in rows
             ],
             note=tile.unit or None,
+            unit=tile.unit,
         )
 
     value_column = tile.value_column or _first_numeric(columns, rows)
     value = _number(rows[0].get(value_column)) if value_column else None
-    return widget_data(value, note=tile.unit or None)
+    return widget_data(value, note=tile.unit or None, unit=tile.unit)

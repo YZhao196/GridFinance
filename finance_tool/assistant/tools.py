@@ -104,7 +104,7 @@ def reads_documents(store: Store, name: str, args, result: str, today: date) -> 
         return isinstance(answer, list) and any(
             _names_a_document(row.get("action"), row.get("target")) for row in answer)
     if name == "read_tile":
-        return args.get("hook_id") == "alerts" and bool(documents.expiring(store.doc.files, today))
+        return str(args.get("hook_id") or "").strip() == "alerts" and bool(documents.expiring(store.doc.files, today))
     sql = ""
     if name in ("query_sql", "create_custom_tile"):
         sql = str(args.get("sql") or "")
@@ -112,8 +112,8 @@ def reads_documents(store: Store, name: str, args, result: str, today: date) -> 
         sql = next((t.sql for t in store.doc.custom_tiles
                     if t.id == str(args.get("tile_id") or "")), "")
     # Judged on the query, whatever came back: an SQL error can quote the value it choked on.
-    tables = set(re.findall(r"\b(files|audit|proposals)\b", sql.lower()))
-    return (("files" in tables and bool(store.doc.files))
+    tables = set(re.findall(r"\b(files|audit|proposals|meta)\b", sql.lower()))
+    return (({"files", "meta"} & tables and bool(store.doc.files))  # meta: undo records
             or ("audit" in tables
                 and any(_names_a_document(e.action, e.target) for e in store.doc.audit))
             or ("proposals" in tables

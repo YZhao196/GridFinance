@@ -290,3 +290,15 @@ def test_a_pending_row_matching_a_bill_marked_paid_by_hand_is_not_dropped(store)
     _apply(store, _feed())  # the feed stops returning both pending rows
 
     assert set(_rows(store)) == {"p1"}  # the paid bill's row stays; the unrelated one goes
+
+
+def test_a_hand_paid_look_alike_is_not_counted_beside_its_posted_twin(store):
+    from finance_tool.store.entities import EXPENSE, Item
+
+    store.doc.items.append(Item(id="d_bill", name="Phone", type=EXPENSE, amount=33.0,
+                                start=date(2026, 9, 1), paid=[date(2026, 9, 19)]))
+    _apply(store, _feed(_txn("p1", date(2026, 9, 20), -33.0, True)))
+    # Re-issued posted under a new id, four days later: too far to adopt, still the same spend.
+    _apply(store, _feed(_txn("s1", date(2026, 9, 24), -33.0, False)))
+
+    assert set(_rows(store)) == {"s1"}

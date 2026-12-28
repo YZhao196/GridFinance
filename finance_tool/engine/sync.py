@@ -375,9 +375,8 @@ def _protected_ids(store) -> set[str]:
     """Ids of transactions something the user or the app acted on points at.
 
     Reconciliation stores no link from a bank row to a plan occurrence (``Item.paid`` is
-    just a list of dates), so the recorded links are an assistant ``settle_bill`` audit
-    entry naming the transaction, and a row that LOOKS like the payment of an occurrence a
-    person marked paid by hand: same amount, within five days of a paid date.
+    just a list of dates), so the only recorded link is an assistant ``settle_bill`` audit
+    entry naming the transaction. Hand-marked payments are guessed by ``_looks_hand_paid``.
     """
     from finance_tool.engine import transfers
     from finance_tool.engine.categorise import SEED_PREFIX
@@ -391,13 +390,14 @@ def _protected_ids(store) -> set[str]:
         ids.update((pair.debit_id, pair.credit_id))
     ids.update(t.id for t in doc.transactions
                if t.rule_id and not t.rule_id.startswith(SEED_PREFIX))
-    for item in doc.items:
-        for paid in item.paid:
-            for t in doc.transactions:
-                if (t.status == "pending" and t.date and abs((t.date - paid).days) <= 5
-                        and abs(abs(t.amount) - abs(item.amount)) < 0.005):
-                    ids.add(t.id)  # shortcut: heuristic match, since no link is stored
     return ids
+
+
+def _looks_hand_paid(store, txn) -> bool:
+    """A guess, since no link is stored: the amount of a bill marked paid within five days."""
+    return any(abs(abs(txn.amount) - abs(item.amount)) < 0.005
+               and any(abs((txn.date - paid).days) <= 5 for paid in item.paid)
+               for item in store.doc.items)
 
 
 def _hand_touched(txn, protected: set[str]) -> bool:
@@ -438,7 +438,15 @@ def _settle_pending(store, account: str, usable: list[imp.RawTxn], *, source: st
         candidates = {ext: t for ext, t in held.items()
                       if ext not in returned and t.date and t.date >= since}
         protected = _protected_ids(store) if candidates else set()
-        stale = {id(t) for t in candidates.values() if not _hand_touched(t, protected)}
+        # A hand-paid bill's flag lives on the bill, so its look-alike pending row is only
+        # worth keeping while nothing posted stands in for it: beside a twin it counts twice.
+        posted = [*(r for r in usable if r.status != "pending"),
+                  *(r for r in store.doc.transactions
+                    if r.account == account and r.status != "pending")]
+        stale = {id(t) for t in candidates.values() if not _hand_touched(t, protected) and not (
+            _looks_hand_paid(store, t)
+            and not any(r.amount == t.amount and r.date and abs((r.date - t.date).days) <= 5
+                        for r in posted))}
         # A protected row (tagged, noted, ruled...) whose bank re-issued it posted under a new
         # id IS that transaction: adopt the posted identity so the import sees it as already
         # held, and the user's tag stays on one row instead of beside a double.

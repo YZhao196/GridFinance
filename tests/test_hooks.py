@@ -540,7 +540,8 @@ def test_accounts_overview_lists_each_balance_and_links_to_it():
 
     assert data.value == 600.0
     assert [row.label for row in data.rows] == ["Everyday", "Savings"]
-    assert data.rows[0].reference == {"kind": "account", "id": "a_1"}
+    assert data.rows[0].reference == {"kind": "account", "id": "a_1", "currency": "AUD",
+                                      "foreign": False}
     assert "****1234" in data.rows[0].detail
     assert data.extra["accounts"] == 2
 

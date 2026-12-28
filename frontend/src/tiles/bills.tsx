@@ -32,7 +32,7 @@ export function DueSoon({ data: d, box }: BodyProps) {
       )}
       <Rows two={box.h >= 230} dense={box.h < 100} items={rows.map((r, i) => ({
         key: i,
-        lead: box.w >= 240 ? shortDate(isoIn(String(r.reference.date ?? ""))) : null,
+        lead: box.w >= 240 ? shortDate(String(r.reference.due ?? "")) : null,
         leadTone: r.reference.overdue ? "neg" : "",
         title: r.label,
         sub: r.reference.overdue ? "Overdue" : "Due soon",
@@ -67,7 +67,7 @@ export function Subscriptions({ data: d, hook, box }: BodyProps) {
       <Rows two={box.h >= 150} items={rows.map((r, i) => {
         const unpaid: string[] = r.reference.unpaid ?? [];
         return {
-          key: i, title: r.label, value: cash(r.value),
+          key: i, title: r.label, value: cash(r.value), pre: "bill", // the headline is their share, not this
           sub: unpaid.length ? `Waiting on ${unpaid.map((p) => names.get(p) ?? p).join(", ")}` : "Settled",
           right: unpaid.length && box.w >= 250 ? <Button small onClick={(e) => { e.stopPropagation(); settle(r); }}>Mark paid</Button> : undefined,
           onClick: () => openRef(r.reference, { hook }),
@@ -96,9 +96,9 @@ export function CostSummary({ data: d, box }: BodyProps) {
 }
 
 export function Renewals({ data: d, box }: BodyProps) {
-  const items = (d.extra.renewals ?? []) as { date: string; name: string; amount: number; item_id: string }[];
+  const items = (d.extra.renewals ?? []) as { date: string; occurrence: string; name: string; amount: number; item_id: string }[];
   if (!items.length) return <Blank text={d.note ?? "No renewals ahead."} />;
-  const open = (i: number) => openRef({ kind: "item", id: items[i].item_id, date: items[i].date });
+  const open = (i: number) => openRef({ kind: "item", id: items[i].item_id, date: items[i].occurrence });
   const chart = box.w >= 300;
   const list = !chart || box.h >= 220;
   const timeline = (h: number) => <Timeline height={h} items={items} start={items[0].date} days={d.extra.days ?? 60} onPick={open} />;

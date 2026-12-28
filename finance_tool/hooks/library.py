@@ -218,14 +218,14 @@ def due_soon(ctx: HookContext, config: dict) -> WidgetData | None:
         Row(label=occ.name, value=occ.signed_amount, detail=f"overdue · {occ.due:%d %b}",
             target={"kind": "item", "id": occ.item_id},
             reference={"kind": "item", "id": occ.item_id, "date": occ.date,
-                       "overdue": True, "paid": occ.paid})
+                       "due": occ.due, "overdue": True, "paid": occ.paid})
         for occ in overdue[:6]
     ]
     rows += [
         Row(label=occ.name, value=occ.signed_amount, detail=f"due {occ.due:%d %b}",
             target={"kind": "item", "id": occ.item_id},
             reference={"kind": "item", "id": occ.item_id, "date": occ.date,
-                       "overdue": False, "paid": occ.paid})
+                       "due": occ.due, "overdue": False, "paid": occ.paid})
         for occ in upcoming[:6]
     ]
     return widget_data(
@@ -440,7 +440,7 @@ def renewal_timeline(ctx: HookContext, config: dict) -> WidgetData | None:
         return None
     return widget_data(
         len(renewals),
-        renewals=[{"date": occ.date, "name": occ.name, "amount": occ.amount,
+        renewals=[{"date": occ.due, "occurrence": occ.date, "name": occ.name, "amount": occ.amount,
                    "subscription": occ.subscription, "item_id": occ.item_id}
                   for occ in renewals],
         note=f"next {plural(horizon_days, 'day')}",
@@ -955,6 +955,7 @@ def accounts_overview(ctx: HookContext, config: dict) -> WidgetData:
     counts: dict[str, int] = {}
     for txn in ctx.store.transactions:
         counts[txn.account] = counts.get(txn.account, 0) + 1
+    foreign = {a.id for a in ctx.store.foreign_accounts()}
     rows = []
     for account in accounts:
         parts = [part for part in (
@@ -965,7 +966,9 @@ def accounts_overview(ctx: HookContext, config: dict) -> WidgetData:
         ) if part]
         rows.append(Row(label=account.name or account.id, value=account.balance,
                         detail=" · ".join(parts),
-                        reference={"kind": "account", "id": account.id}))
+                        reference={"kind": "account", "id": account.id,
+                                   "currency": account.currency,
+                                   "foreign": account.id in foreign}))
     return widget_data(an.net_worth(ctx.store), rows=rows,
                        note=f"{len(accounts)} account" if len(accounts) == 1
                        else f"{len(accounts)} accounts",
