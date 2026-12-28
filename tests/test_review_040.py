@@ -93,3 +93,9 @@ def test_clearing_the_chat_mid_reply_leaves_nothing_behind_and_runs_nothing(tmp_
     out = chat.send(store, "hello", provider=provider, today=TODAY)
     assert store.doc.messages == [] and out["tools_used"] == []
     json.dumps(out)
+
+
+def test_a_device_name_with_a_space_before_the_extension_is_renamed_on_upload():
+    from finance_tool.webapp import _safe_upload_name
+
+    assert _safe_upload_name("NUL .csv") == "upload-NUL .csv"

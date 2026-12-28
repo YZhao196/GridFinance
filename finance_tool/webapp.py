@@ -142,7 +142,7 @@ def _safe_upload_name(value: object) -> str:
     name = name.strip().rstrip(". ")
     if not name or name in {".", ".."}:
         return "statement"
-    if name.split(".", 1)[0].upper() in _RESERVED_NAMES:
+    if name.split(".", 1)[0].rstrip().upper() in _RESERVED_NAMES:
         name = f"upload-{name}"
     if len(name) > 180:
         stem, dot, suffix = name.rpartition(".")

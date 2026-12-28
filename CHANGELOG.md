@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-28
 
 - **Review of the redesign and Documents work.** Due soon and Renewal timeline show the due
   date; net worth says which reading it compares with; foreign balances show their currency
@@ -24,8 +24,6 @@
   undone, and no longer approve edits made to the
   profile outside the app; up to 200 changes are kept for undo (was 20); and a remote Ollama server no
   longer counts as this computer, so it needs the SQL opt-in like other remote providers.
-
-## 0.4.0 — 2026-12-19
 
 Highlights: a QA sweep that reproduced 76 defects and fixed most of them, a stalled AI provider or feed can
 no longer freeze the app, undo of approved AI changes survives a restart, bulk edits in

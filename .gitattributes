@@ -1,0 +1,3 @@
+# The committed bundle is compared byte for byte in CI, so both sides must be LF.
+frontend/** text=auto eol=lf
+finance_tool/static/** text=auto eol=lf
